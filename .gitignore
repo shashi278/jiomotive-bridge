@@ -1,0 +1,30 @@
+# Secrets / local state
+.env
+*.env
+data/*.json
+data/*.sqlite
+tokens.json
+session.json
+
+# Reverse-engineering artifacts (do NOT commit — third-party copyrighted app)
+*.apk
+*.apkm
+apk/
+jadx_out/
+decompiled/
+*.dex
+dex_strings.txt
+asset_strings.txt
+data/
+drive.log
+mqtt_raw.jsonl
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# OS
+.DS_Store
