@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import pathlib
 import time
 
@@ -56,7 +57,20 @@ class JioMotive:
 
     def save(self) -> None:
         SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
-        SESSION_FILE.write_text(json.dumps(self.s, indent=2))
+        tmp = SESSION_FILE.with_suffix(".tmp")
+        tmp.touch(mode=0o600)
+        tmp.write_text(json.dumps(self.s, indent=2))
+        os.replace(tmp, SESSION_FILE)   # atomic: never leaves a half-written file
+
+    def reload_if_changed(self) -> bool:
+        """Pick up tokens written by another process (e.g. poc.py login)."""
+        if not SESSION_FILE.exists():
+            return False
+        disk = json.loads(SESSION_FILE.read_text())
+        if disk.get("oauth_refresh_token") == self.s.get("oauth_refresh_token"):
+            return False
+        self.s = disk
+        return True
 
     # ---- step 1: JioThings account login (jvts) ----
     def get_otp(self, msisdn: str) -> dict:
@@ -95,6 +109,8 @@ class JioMotive:
         return r.json()
 
     def refresh(self) -> dict:
+        if not self.s.get("oauth_refresh_token"):
+            raise AuthError("no refresh token; run login")
         r = self.http.post(f"{JAP}/oauth/token",
                            headers={"Jio-Motive": "true",
                                     "Content-Type": "application/x-www-form-urlencoded"},
@@ -102,6 +118,10 @@ class JioMotive:
                                  "refresh_token": self.s["oauth_refresh_token"],
                                  "client_id": "apiOne", "client_secret": "apiOne"}, timeout=20)
         log.info("oauth/token(refresh) -> %s", r.status_code)
+        if r.status_code in (400, 401, 403):
+            if self.reload_if_changed():      # someone else already rotated it
+                return self.s
+            raise AuthError(f"refresh rejected ({r.status_code}); run login")
         r.raise_for_status()
         self._store_oauth(r.json())
         return r.json()
