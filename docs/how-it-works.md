@@ -1,0 +1,51 @@
+# How it works
+
+```
+                         ┌─────────────────────────────┐
+ Jio MQTT (live) ───────▶│                             │───▶ Traccar (OsmAnd, HTTP)
+                         │       jiomotive-bridge      │
+ Jio REST (alerts,  ────▶│                             │───▶ MQTT broker ──▶ Home Assistant,
+ status, trip routes)    └─────────────────────────────┘                     anything else
+```
+
+## Data sources
+
+- **Live stream.** Jio's cloud publishes location, speed and RPM over MQTT at about 1 Hz, but only after a `start` trigger is sent to the REST API. The bridge sends `start` at launch, on MQTT reconnect, when the dongle becomes `Connected`, when ignition turns on, and when `location` has been silent for about 15 s while the car is on (at most once per 30 s).
+- **Polling.** Ignition alerts every 15 s; vehicle status every 60 s (dongle state, battery voltage, and the last position while parked and the stream is silent); trip routes every 15 min for backfill.
+- **Login.** An OTP login on the JioThings account gives a JWT, which is exchanged for an OAuth access token (about 30 min) and a refresh token. The bridge refreshes before expiry and retries once on a 401.
+
+## Forwarding rules
+
+- While moving (above 2 km/h), every live point goes to Traccar.
+- While parked, one point every 30 s. Points flagged "last known location" are dropped.
+- Speed is converted to knots (km/h × 0.539957). `rpm` and `obdSpeed` are attached only if fresh (within 5 s of the point).
+- Unsent points wait in a queue (persisted in `pending.jsonl`) and are retried every 30 s while Traccar is unreachable.
+- Ignition comes from Jio's ignition alerts, because location keeps arriving for about 5 minutes after ignition off.
+
+## Backfill (experimental)
+
+The bridge keeps the time spans it has already sent (`covered` in `state.json`). Every 15 minutes it fetches the last 3 days of trip routes from Jio and sends any route point that is more than 20 s from every covered span, tagged `source=backfill`. It never sends points older than the moment coverage tracking began, and skips trips with zero distance.
+
+Jio's trip API omits very short trips (roughly under 1 km, by observation), so backfill cannot recover those. They are in Jio's emailed Excel trip report, which is not read by the bridge.
+
+## Dongle states seen
+
+`Sleep` (parked), `Connected` (awake), `ConnectionLost` (dongle lost signal; the stream pauses and the watchdog keeps re-sending `start` until it returns).
+
+## Process model
+
+One loop in `bridge.py` does everything. The only extra thread is the Jio MQTT client, which just parses messages and puts them on a queue. Because only the main thread calls the API client, token refresh needs no locking.
+
+## Files
+
+| File | Role |
+|---|---|
+| `src/bridge.py` | Entry point and main loop |
+| `src/jiomotive.py` | Jio cloud client: login, token refresh, API calls |
+| `src/ingest.py` | Jio live MQTT stream into the queue |
+| `src/poller.py` | Scheduled REST reads (alerts, status, backfill) |
+| `src/core.py` | Car state, forwarding rules, stream watchdog |
+| `src/traccar.py` | OsmAnd forwarder with retry queue |
+| `src/mqtt_out.py` | MQTT publisher and Home Assistant discovery |
+| `src/backfill.py` | Gap filling from trip routes |
+| `src/poc.py` | Command line tool |
