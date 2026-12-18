@@ -2,6 +2,8 @@
 """
 JioMotive -> Traccar bridge.   python src/bridge.py [--dry-run]
 .env: TRACCAR_URL=http://host:5055  TRACCAR_DEVICE_ID=<id added in Traccar>
+      MQTT_HOST, MQTT_PORT, MQTT_USER, MQTT_PASSWORD, MQTT_TOPIC_PREFIX, MQTT_HA_DISCOVERY (optional)
+      Either Traccar or MQTT (or both) must be configured.
 """
 import json
 import logging
@@ -17,6 +19,7 @@ from dotenv import load_dotenv
 import ingest
 import jiomotive
 from core import Core
+from mqtt_out import Publisher
 from poller import Poller
 from traccar import Traccar
 
@@ -33,10 +36,12 @@ def save_state(state):
     os.replace(tmp, STATE_FILE)
 
 
-def wait_for_login(api):
+def wait_for_login(api, out):
+    out.set("login_required", True)
     log.error("LOGIN REQUIRED: run `python src/poc.py login`")
     while not api.reload_if_changed():
         time.sleep(30)
+    out.set("login_required", False)
     log.info("new session found")
 
 
@@ -44,8 +49,10 @@ def main():
     load_dotenv()
     dry = "--dry-run" in sys.argv
     url, device_id = os.getenv("TRACCAR_URL"), os.getenv("TRACCAR_DEVICE_ID")
-    if not dry and not (url and device_id):
-        sys.exit("Set TRACCAR_URL and TRACCAR_DEVICE_ID in .env (or use --dry-run)")
+    if url and not device_id:
+        sys.exit("TRACCAR_URL is set but TRACCAR_DEVICE_ID is not")
+    if not dry and not url and not os.getenv("MQTT_HOST"):
+        sys.exit("Nothing to send to: set TRACCAR_URL and/or MQTT_HOST (or use --dry-run)")
 
     def on_term(*_):
         raise KeyboardInterrupt
@@ -54,12 +61,13 @@ def main():
     DATA.mkdir(exist_ok=True)
 
     api = jiomotive.JioMotive.load()
+    out = Publisher(enabled=not dry)
     while True:
         try:
             user, dev = api.username(), api.device()
             break
         except jiomotive.AuthError:
-            wait_for_login(api)
+            wait_for_login(api, out)
         except requests.RequestException as e:
             log.warning("startup failed, retrying: %s", e)
             time.sleep(30)
@@ -74,11 +82,11 @@ def main():
         except (requests.RequestException, jiomotive.AuthError) as e:
             log.warning("trigger %s failed: %s", value, e)
 
-    core = Core(traccar, trigger, state)
+    core = Core(traccar, trigger, state, out)
     events = queue.Queue()
     client = ingest.start(events, user, dev)
-    poller = Poller(api, dev["pdid"], state)
-    saved, saved_at = dict(state), 0
+    poller = Poller(api, dev["pdid"], state, traccar)
+    saved, saved_at = json.dumps(state), 0
     try:
         while True:
             try:
@@ -94,15 +102,16 @@ def main():
                 core.tick()
             except jiomotive.AuthError as e:
                 log.error("%s", e)
-                wait_for_login(api)
+                wait_for_login(api, out)
             traccar.flush()
-            if not dry and state != saved and time.time() - saved_at > 10:
+            if not dry and json.dumps(state) != saved and time.time() - saved_at > 10:
                 save_state(state)
-                saved, saved_at = dict(state), time.time()
+                saved, saved_at = json.dumps(state), time.time()
     except KeyboardInterrupt:
         log.info("stopping")
     finally:
         trigger("stop")
+        out.close()
         client.loop_stop()
         client.disconnect()
         if not dry:

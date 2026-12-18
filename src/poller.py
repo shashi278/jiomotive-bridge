@@ -5,6 +5,7 @@ import time
 
 import requests
 
+import backfill
 import jiomotive
 
 log = logging.getLogger("poller")
@@ -41,6 +42,10 @@ def status_events(flat: dict) -> list:
     if flat.get("dongle"):
         out.append(("dongle", flat["dongle"], 0))
     try:
+        out.append(("battery", round(float(flat["vbat"]["currentVoltage"]), 2), 0))
+    except (KeyError, ValueError, TypeError):
+        pass
+    try:
         ts = int(flat["loc_ts"])
         point = {"lat": float(flat["lat"]), "lon": float(flat["lon"]),
                  "kmph": float(flat.get("speed_kmph") or 0), "heading": flat.get("course")}
@@ -51,12 +56,14 @@ def status_events(flat: dict) -> list:
 
 
 class Poller:
-    def __init__(self, api, pdid, state):
+    def __init__(self, api, pdid, state, traccar):
         self.state = state
         self.jobs = [  # [next_run, interval_s, fn]
             [0, 60, lambda: status_events(jiomotive.flatten_status(api.vehicle_status(pdid)))],
             [0, 15, lambda: ignition_events(api.alerts(1, 0, 20, pdid).get("elements") or [], state)],
         ]
+        if traccar.enabled:
+            self.jobs.append([time.time() + 60, 900, lambda: backfill.run(api, pdid, traccar, state) or []])
 
     def run_due(self) -> list:
         events = []
@@ -66,6 +73,6 @@ class Poller:
             job[0] = time.time() + job[1]
             try:
                 events += job[2]()
-            except requests.RequestException as e:
+            except (requests.RequestException, KeyError, ValueError, TypeError) as e:
                 log.warning("poll failed: %s", e)
         return events
