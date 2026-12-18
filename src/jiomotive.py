@@ -136,7 +136,7 @@ class JioMotive:
     def _ensure_token(self) -> None:
         if not self.s.get("oauth_access_token"):
             raise AuthError("no token — run login first")
-        if time.time() >= self.s.get("access_expiry", 0) - 30:
+        if time.time() >= self.s.get("access_expiry", 0) - 5:
             log.info("access token near expiry; refreshing")
             self.refresh()
 

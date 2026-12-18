@@ -2,6 +2,8 @@
 import logging
 import time
 
+import backfill
+
 log = logging.getLogger("core")
 PARKED_INTERVAL_MS = 30_000
 SILENCE_S = 15
@@ -9,13 +11,14 @@ TRIGGER_GAP_S = 30
 
 
 class Core:
-    def __init__(self, traccar, trigger, state: dict, clock=time.time):
-        self.traccar, self.trigger, self.state, self.clock = traccar, trigger, state, clock
+    def __init__(self, traccar, trigger, state: dict, out, clock=time.time):
+        self.traccar, self.trigger, self.state, self.out, self.clock = traccar, trigger, state, out, clock
         self.ignition = state.get("ignition")
         self.dongle = None
         self.obd = {}                 # kind -> (value, ts_ms)
         self.last_location = clock()  # last MQTT location, local time
         self.last_trigger = 0
+        out.set("ignition", self.ignition)
 
     def handle(self, event):
         kind, data, ts = event
@@ -29,6 +32,7 @@ class Core:
             if data and self.ignition is not True:
                 self.start_stream()
             self.ignition = self.state["ignition"] = data
+            self.out.set("ignition", data)
             log.info("ignition %s", "on" if data else "off")
         elif kind == "dongle":
             if data == "Connected" and self.dongle != "Connected":
@@ -36,6 +40,9 @@ class Core:
             if data != self.dongle:
                 log.info("dongle %s", data)
             self.dongle = data
+            self.out.set("dongle", data)
+        elif kind == "battery":
+            self.out.set("battery", data)
         elif kind == "status":
             self._forward(data["lat"], data["lon"], ts, data.get("kmph") or 0.0, data.get("heading"))
 
@@ -73,3 +80,4 @@ class Core:
             return
         self.state["last_point_ts"] = ts
         self.traccar.send(lat, lon, ts, kmph, heading, ignition=self.ignition, **extra)
+        backfill.mark(self.state.setdefault("covered", []), ts)

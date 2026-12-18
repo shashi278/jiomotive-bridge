@@ -14,13 +14,14 @@ KNOTS = 0.539957
 class Traccar:
     def __init__(self, url, device_id, pending_file, dry_run=False):
         self.url, self.device_id, self.file, self.dry_run = url, device_id, pending_file, dry_run
+        self.enabled = bool(url) or dry_run
         self.http = requests.Session()
         self.queue = collections.deque(maxlen=100_000)
         self.retry_at = 0
         self.dirty = False
         self.saved_at = 0
         self.sent, self.reported_at = 0, 0
-        if pending_file.exists() and not dry_run:
+        if self.enabled and pending_file.exists() and not dry_run:
             for line in pending_file.read_text().splitlines():
                 try:
                     self.queue.append(json.loads(line))
@@ -28,6 +29,8 @@ class Traccar:
                     pass
 
     def send(self, lat, lon, ts_ms, kmph=0.0, heading=None, **extra):
+        if not self.enabled:
+            return
         p = {"id": self.device_id, "lat": lat, "lon": lon, "timestamp": ts_ms // 1000,
              "speed": round(kmph * KNOTS, 2)}
         if heading not in (None, ""):
@@ -66,6 +69,8 @@ class Traccar:
         return False
 
     def save(self):
+        if not self.enabled:
+            return
         self.file.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.file.with_suffix(".tmp")
         tmp.write_text("".join(json.dumps(p) + "\n" for p in self.queue))
