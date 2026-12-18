@@ -1,0 +1,143 @@
+# JioMotive cloud API notes
+
+Unofficial notes on the cloud API used by the JioThings / JioMotive mobile app, worked out by reverse engineering the app and checking against a live account. Verified in December 2026 with one JCR1440V dongle in one car. Jio can change any of this without notice, and other devices or account types may differ.
+
+Placeholders: `<pdId>` is the device id, `<userName>` is the account's `userName` from `/users/identity`, `<imei>` is the dongle IMEI.
+
+## Hosts
+
+| Host | Purpose |
+|---|---|
+| `https://jiotags.jvts.net` | JioThings account login (OTP) |
+| `https://jap.jio.com` | Vehicle data API and OAuth |
+| `tcp://jap.vts.jio.com:1883` | Live telemetry (plain MQTT, no TLS) |
+
+Data requests to `jap.jio.com` are plain JSON with no request signing and no body encryption.
+
+## Authentication
+
+1. `POST jiotags.jvts.net/api/v1/accounts/get-otp/` with JSON `{"username": "<msisdn>"}` sends an OTP by SMS.
+2. `POST jiotags.jvts.net/api/v1/accounts/login/` with `{"username": "<msisdn>", "password": "<otp>", "platform": "mobile"}`. The response's `payload.token` is a login JWT.
+3. `POST jap.jio.com/oauth/idam` (form-encoded, header `Jio-Motive: true`) with `token=<login JWT>`, `phone=<msisdn>`, `type=jioThing`, `packageName=com.jio.consumer.jiothings`. Returns `access_token`, `refresh_token`, `expires_in`.
+4. Refresh: `POST jap.jio.com/oauth/token` (form-encoded) with `grant_type=refresh_token`, `refresh_token`, `client_id=apiOne`, `client_secret=apiOne`. These client values are the app's own.
+
+All data requests send `Authorization: Bearer <access_token>` and `Jio-Motive: true`.
+
+Notes:
+
+- The access token lasts about 30 minutes. The refresh token's lifetime is unknown.
+- There is one session per account. Logging in via OTP signs the phone app out. Logging into the app again afterwards did not invalidate a refresh token already held elsewhere.
+- Rejected refresh tokens come back as 400/401/403.
+- In request paths, the user id is the `userName` string (looks like `idam...@ril.com`) from `GET /users/identity`, not the numeric user id. Some placeholders are capitalised (`{UserId}`) in the app but the same value works.
+
+## Finding the device
+
+`GET /b2c/share/devices/getuser/<userName>` returns `data.devices.vehicle[]`, each with a `device[]` list. A device object has `pdid`, `imei`, and the live MQTT credentials `clientmqttuser` and `clientmqttpass`.
+
+## Vehicle status
+
+`GET /vehiclesystemstatus/devices/<pdId>` returns `data.vehicleSystemStatus` with GPS and OBD data. Useful fields: `location` (`latitude`, `longitude`, `kmphSpeed`, `vehicleCourse`, `sts`), `dongleConnectionStatus.dongleState`, `gpsOdometerKm`, and OBD values such as `engineRPM`, `vspeed` and the battery voltage (`vbat.currentVoltage`, not yet checked against a real response by this project).
+
+- OBD fields stop updating at ignition off and keep their last values. Check each field's own timestamp.
+- `ignitionStatus` and `idleStatus` appear only while the dongle is awake.
+- `GET /vehiclesystemstatus/location/devices/<pdId>` returns GPS only.
+
+Dongle states seen: `Sleep` (parked), `Connected` (awake, wakes with the ignition), `ConnectionLost`.
+
+`GET /devices/diagnosis/<imei>?lat=<lat>&longs=<lon>` (note the parameter is `longs`) returns `isGPSInRange`, `isIgnitionOn`, `ignitionStatusUpdatedTime`, `dongleState` and `firmwareVersion`. It works while the dongle sleeps, so it is a source for the last known ignition state.
+
+## Alerts
+
+`GET /devices/<pdId>/alerts?start=<ms>&end=<ms>&page=<n>&size=<n>`
+
+- Newest first. `page` is zero-indexed. The response has `elements[]` and `page: {number, size, total}`.
+- Events reach the cloud about 15 s after their `eventTimestamp`.
+
+Alert fields: `alertId`, `type`, `name`, `read`, `eventTimestamp`, `uploaded`, `created`, `data`. Types seen:
+
+- `IGNITION_ALERT`: `data.ignitionState` is the string `"true"` or `"false"`, plus `data.latitude` and `data.longitude` as strings. The name reads like "`<Vehicle>` - Engine started".
+- `GeoFenceBreach`: `data.value` holds `in`, `out` and `changes` as lists of geofence ids.
+- `DONGLE_REMOVAL`: fires when the dongle is plugged in ("Dongle has been connected").
+
+## Trips
+
+`POST /tripanalysis/userDevices/<userName>` with body:
+
+```json
+{"pdids": ["<pdId>"], "starttime": 0, "endtime": 0, "page": 0, "size": 20, "skiproutedata": false}
+```
+
+Times are epoch milliseconds. With `skiproutedata: false` each trip includes its route.
+
+Response shape: `elements[].tripAnalysisDetails[].tripAnalysis[]`, with `page: {number, size, total}`. A trip has `id`, `tripType`, `summary` and `latLongs`.
+
+- `summary`: `tripStartTimestamp`, `tripEndTimestamp`, `totalGPSDistanceMetres`, `avgGPSSpeed`, `maxGPSSpeed`, `totalRunningTimeMins`, `driverBehaviorSummary`, `startLocation`, `endLocation`, `startAddress`, `endAddress` (reverse-geocoded). The odometer-based fields were unreliable.
+- `latLongs[]`: `latitude`, `longitude`, `ts` (ms), `heading`, `kmphSpeed`, `speed` (metres per second), `obdSpeed`, `speedMapping`. Points are roughly 5 to 45 seconds apart.
+
+Also: `GET /tripanalysis/device/<pdId>?starttime=<ms>&endtime=<ms>` or `?getLastTripOnly=true`, with the same shape, routes in `latLongs`, paged.
+
+**Short trips are missing.** Trips under roughly 1 km (and zero-distance ignition cycles) did not appear in the app or in these endpoints, but were present in the emailed Excel report below. The cause is not confirmed.
+
+### Insight reports
+
+`GET /b2c/insights/<kind>/<period>report/<pdId>?startdate=<ms>&enddate=<ms>`, where `<kind>` is one of `disttravelled`, `drivingbehaviour`, `tripanalysis` and `<period>` is `weekly` or `monthly`. All six take `startdate` and `enddate`; the 412 text on the monthly trip report mentioning start and end time is misleading. The trip report counts only trips the trip API knows about (`distanceTravelled_Km`, `totalTrips`, `personalTrips`, `businessTrips`, `tripsByDay`, and so on).
+
+### Emailed trip report
+
+`GET /tripanalysissummary/device/<pdId>?starttime=<ms>&endtime=<ms>&userId=<userName>&emailId=<email>` replies that the request is being processed. A no-reply Jio address then emails an Excel report to `emailId` (the email set in the app). It has one row per trip, including short ones: start and end coordinates, times and addresses, distance, duration, average speed and a driving score. It contains no route points.
+
+## Live telemetry (MQTT)
+
+- Broker `jap.vts.jio.com:1883`, no TLS. Username and password come from `getuser`. Client id `<userName lowercased>_<pdId>`. The app uses a 5 s keepalive, and 30 s also works.
+- Topics, QoS 0: `Prd/IN/clientsubscription/<pdId>/location`, `.../VehicleSpeed`, `.../EngineRPM`. Subscribing to `#` is denied.
+
+Nothing is published until a `start` trigger is sent:
+
+`POST /triggers/devices/<pdId>` with
+
+```json
+[{"type": "Speed", "value": "start", "source": "mobile"},
+ {"type": "RPM", "value": "start", "source": "mobile"},
+ {"type": "LiveTracking", "value": "start", "source": "mobile"}]
+```
+
+The app always sends all three types together. `"value": "stop"` ends the stream. Repeating `start` is harmless.
+
+Payloads, about 1 Hz each:
+
+```json
+{"Data": {"latitude": "..", "longitude": "..", "kmphSpeed": 27.77, "speed": "7.71",
+          "heading": "111", "isLastKnownLocation": "false", "Altitude": "", "accuracyMeters": ""},
+ "SubscriptionType": "Location", "Timestamp": 1700000000000, "Timezone": 330}
+{"Data": {"unit": "kmph", "value": "28.000000"}, "SubscriptionType": "VehicleSpeed", "Timestamp": 0, "Timezone": 330}
+{"Data": {"unit": "rpm", "value": "1614.000000"}, "SubscriptionType": "EngineRPM", "Timestamp": 0, "Timezone": 330}
+```
+
+In `location`, latitude and longitude are strings and `speed` is metres per second. `Timezone` is in minutes.
+
+Behaviour:
+
+- A `start` sent while the dongle sleeps is held by the cloud. The stream begins about 12 s after the dongle wakes, so roughly the first 12 s of a trip are missing.
+- At ignition off, `VehicleSpeed` and `EngineRPM` end with a final `0` (plus an occasional stray `EngineRPM` 0 shortly after). `location` keeps arriving for about 5 minutes, then stops.
+- When the dongle loses signal mid-drive the stream pauses and resumes after reconnecting.
+
+## Geofences
+
+- `GET /geofence/users/<userName>` lists them.
+- `POST /geofence/users/<userName>` creates, with a JSON list of objects:
+
+```json
+{"geofenceName": "..", "geofenceType": "CIRCLE",
+ "fenceCoOrdinates": {"radius": 100, "coOrdinates": [{"index": 0, "x": 0.0, "y": 0.0}]},
+ "deviceMapping": {"assigned": [{"pdid": "<pdId>"}]}}
+```
+
+  `x` is latitude and `y` is longitude. `CIRCLE`: point 0 is the centre, followed by the north, south, west and east edge points, and `radius` is in metres. `POLYGON`: the vertices in order, the first one not repeated, `radius` 0. The response contains the created fence with its `geofenceId`.
+- `DELETE /geofence/users/<userName>/regions/<fenceId>` deletes. A 405 means the id was empty.
+- Updating (re-POST with `geofenceId`) is untested.
+
+## Other behaviour
+
+- Empty data returns 404 with an application code (for example `FMS-52` for an empty fuel log) rather than an empty list.
+- A transient 500 with a Redis error was seen once on the maintenance reminder endpoint.
+- Responses carry `responseStatus: {code, message, serverTime}`.
