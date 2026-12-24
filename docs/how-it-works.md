@@ -36,6 +36,8 @@ Jio's trip API omits very short trips (roughly under 1 km, by observation), so b
 
 One loop in `bridge.py` does everything. The only extra thread is the Jio MQTT client, which just parses messages and puts them on a queue. Because only the main thread calls the API client, token refresh needs no locking.
 
+The loop touches `data/heartbeat` every 30 s, also while waiting for a login. The Docker health check marks the container unhealthy if the file is more than 3 minutes old. Plain Docker only reports that; restarting on it needs an orchestrator or a tool like autoheal.
+
 ## Files
 
 | File | Role |

@@ -31,14 +31,15 @@ services:
       - ./jiomotive-data:/app/data
 ```
 
-Log in once (Jio sends an OTP to your number), then start it:
+The container runs as uid 1000, so create the data folder with that owner first. Then log in once (Jio sends an OTP to your number) and start it:
 
 ```bash
+mkdir -p jiomotive-data && sudo chown 1000:1000 jiomotive-data
 docker compose run --rm jiomotive-bridge python src/poc.py login --msisdn <your Jio number>
 docker compose up -d jiomotive-bridge
 ```
 
-A healthy start logs `connect: Success` and `trigger start`, then `sent N point(s)` about once a minute while the car moves.
+A healthy start logs `connect: Success` and `trigger start`, then `sent N point(s)` about once a minute while the car moves. `docker ps` shows the container as `healthy` while the bridge's main loop runs.
 
 Logging in signs you out of the JioThings app once. You can log back into the app and the bridge keeps working.
 

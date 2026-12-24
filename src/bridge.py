@@ -27,6 +27,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("bridge")
 DATA = jiomotive.ROOT / "data"
 STATE_FILE = DATA / "state.json"
+HEARTBEAT = DATA / "heartbeat"   # touched while the loop runs; checked by the Docker HEALTHCHECK
 
 
 def save_state(state):
@@ -36,10 +37,15 @@ def save_state(state):
     os.replace(tmp, STATE_FILE)
 
 
+def beat():
+    HEARTBEAT.touch()
+
+
 def wait_for_login(api, out):
     out.set("login_required", True)
     log.error("LOGIN REQUIRED: run `python src/poc.py login`")
     while not api.reload_if_changed():
+        beat()
         time.sleep(30)
     out.set("login_required", False)
     log.info("new session found")
@@ -58,7 +64,12 @@ def main():
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, on_term)
-    DATA.mkdir(exist_ok=True)
+    try:
+        DATA.mkdir(exist_ok=True)
+        beat()
+    except OSError:
+        sys.exit(f"{DATA} is not writable by uid {os.getuid()}. "
+                 f"On the host, run: sudo chown -R {os.getuid()}:{os.getgid()} <your data folder>")
 
     api = jiomotive.JioMotive.load()
     out = Publisher(enabled=not dry)
@@ -70,6 +81,7 @@ def main():
             wait_for_login(api, out)
         except requests.RequestException as e:
             log.warning("startup failed, retrying: %s", e)
+            beat()
             time.sleep(30)
 
     state = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
@@ -87,6 +99,7 @@ def main():
     client = ingest.start(events, user, dev)
     poller = Poller(api, dev["pdid"], state, traccar)
     saved, saved_at = json.dumps(state), 0
+    beat_at = 0
     try:
         while True:
             try:
@@ -104,6 +117,9 @@ def main():
                 log.error("%s", e)
                 wait_for_login(api, out)
             traccar.flush()
+            if time.time() - beat_at > 30:
+                beat()
+                beat_at = time.time()
             if not dry and json.dumps(state) != saved and time.time() - saved_at > 10:
                 save_state(state)
                 saved, saved_at = json.dumps(state), time.time()
