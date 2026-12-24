@@ -59,6 +59,7 @@ Environment variables (or a `.env` file when running from source). At least one 
 | `MQTT_TOPIC_PREFIX` | `jiomotive` | Prefix for all topics. |
 | `MQTT_HA_DISCOVERY` | off | `true` publishes Home Assistant discovery messages. |
 | `JVTS_MSISDN` | none | Jio number, only for the login command (or pass `--msisdn`). |
+| `JVTS_PDID` | none | Device id used by the `poc.py` commands that take a pdId. Not needed by the bridge. |
 
 ## Outputs
 
@@ -118,7 +119,20 @@ python src/poc.py login
 python src/bridge.py --dry-run     # prints points; sends nothing, saves no state
 ```
 
-`src/poc.py` is also a small CLI for exploring the API (`status`, `trips`, `identity`, and `api <method>` to call any client method).
+`src/poc.py` is also a small CLI for exploring the API:
+
+| Command | What it does |
+|---|---|
+| `login [--msisdn N]` | OTP login, saves tokens |
+| `identity` | Account profile (its `userName` is used in API paths) |
+| `status [pdId] [--raw]` / `location [pdId]` | Current GPS and OBD values |
+| `watch [pdId] [--secs N]` | Poll status in a loop |
+| `trips [pdId] [--days N] [--last]` | Recent trips from Jio |
+| `trigger start\|stop [pdId]` | Start or stop the live MQTT stream |
+| `refresh` | Force a token refresh |
+| `api <method> [args...]` | Call any `JioMotive` client method, e.g. `api alerts 1` |
+
+Find your pdId with `python src/poc.py api pdid`. The API itself is documented in [docs/api.md](docs/api.md).
 
 ## License
 

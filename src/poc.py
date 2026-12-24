@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """
-JioMotive telematics PoC CLI — working cloud flow.
+Command line tool for login and for exploring the JioMotive API.
 
-    python src/poc.py login              # get-otp -> enter OTP -> login -> idam (saves tokens)
-    python src/poc.py identity           # who am I (b2c profile)
-    python src/poc.py status  <pdId>     # live GPS + OBD
-    python src/poc.py location <pdId>    # live GPS
-    python src/poc.py watch   <pdId> [secs]   # poll loop
-    python src/poc.py refresh            # force-refresh the oauth token
+    python src/poc.py login [--msisdn N] [--otp X]   # OTP login; saves tokens to data/session.json
+    python src/poc.py identity                       # account profile
+    python src/poc.py status [pdId] [--raw]          # GPS + OBD, flattened
+    python src/poc.py location [pdId]                # GPS only
+    python src/poc.py watch [pdId] [--secs N]        # poll status every N seconds
+    python src/poc.py trips [pdId] [--days N] [--last]
+    python src/poc.py trigger start|stop [pdId] [--types Speed,RPM,LiveTracking]
+    python src/poc.py refresh                        # force a token refresh
+    python src/poc.py api <method> [args...]         # call any JioMotive client method
 
-pdId defaults to JVTS_PDID in .env if omitted. Tokens persist (auto-refresh) in
-data/session.json. Logging in logs your phone's app out (one session at a time).
+pdId defaults to JVTS_PDID from the environment or .env. Logging in signs the
+JioThings phone app out once (one session per account).
 """
 from __future__ import annotations
 
@@ -109,7 +112,7 @@ def cmd_api(args):
 
 
 def main():
-    p = argparse.ArgumentParser(description="JioMotive telematics PoC")
+    p = argparse.ArgumentParser(description="JioMotive command line tool")
     sub = p.add_subparsers(dest="cmd", required=True)
     pl = sub.add_parser("login"); pl.add_argument("--msisdn"); pl.add_argument("--otp"); pl.set_defaults(func=cmd_login)
     sub.add_parser("identity").set_defaults(func=cmd_identity)

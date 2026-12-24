@@ -1,5 +1,5 @@
 """
-JioMotive cloud client (WORKING flow, confirmed 2026-12-16).
+JioMotive cloud client.
 
 Auth (two hosts):
   1. jiotags.jvts.net  — JioThings account login (OTP):
@@ -17,7 +17,7 @@ Data (jap.jio.com, headers: Authorization: Bearer <access_token>, Jio-Motive: tr
   GET /vehiclesystemstatus/devices/{pdId}           -> full GPS + OBD (OBD fills when driving)
   GET /vehiclesystemstatus/location/devices/{pdId}  -> GPS only
 
-No request signing, no body encryption — plain JSON. See docs/RESEARCH.md.
+No request signing, no body encryption — plain JSON. See docs/api.md.
 """
 from __future__ import annotations
 
