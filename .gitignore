@@ -18,6 +18,7 @@ asset_strings.txt
 data/
 drive.log
 mqtt_raw.jsonl
+HANDOFF*
 
 # Python
 __pycache__/
