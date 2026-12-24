@@ -1,6 +1,6 @@
 # JioMotive cloud API notes
 
-Unofficial notes on the cloud API used by the JioThings / JioMotive mobile app, worked out by reverse engineering the app and checking against a live account. Verified in December 2026 with one JCR1440V dongle in one car. Jio can change any of this without notice, and other devices or account types may differ.
+Unofficial notes on the cloud API used by the JioThings / JioMotive mobile app, worked out by reverse engineering the app and checking against a live account. Checked against live responses in December 2026 with one JCR1440V dongle in one car. Jio can change any of this without notice, and other devices or account types may differ.
 
 Placeholders: `<pdId>` is the device id, `<userName>` is the account's `userName` from `/users/identity`, `<imei>` is the dongle IMEI.
 
@@ -36,15 +36,20 @@ Notes:
 
 ## Vehicle status
 
-`GET /vehiclesystemstatus/devices/<pdId>` returns `data.vehicleSystemStatus` with GPS and OBD data. Useful fields: `location` (`latitude`, `longitude`, `kmphSpeed`, `vehicleCourse`, `sts`), `dongleConnectionStatus.dongleState`, `gpsOdometerKm`, and OBD values such as `engineRPM`, `vspeed` and the battery voltage (`vbat.currentVoltage`, not yet checked against a real response by this project).
+`GET /vehiclesystemstatus/devices/<pdId>` returns `data.vehicleSystemStatus` with GPS and OBD data, plus `data.vehicleStatus` (`MOVING` and others).
 
-- OBD fields stop updating at ignition off and keep their last values. Check each field's own timestamp.
+- `location`: `latitude` and `longitude` (numbers here, unlike the MQTT stream), `kmphSpeed`, `speed` (m/s), `avgSpeed`, `maxSpeed`, `vehicleCourse` (string), `sts`, `lastKnownLocation`.
+- `dongleConnectionStatus.dongleState`, `gpsOdometerKm`, `pdid`.
+- `vbat.currentVoltage`: car battery voltage, as a **string**.
+- OBD values are objects like `{"sts": <ms>, "value": 1614.0, "unit": "rpm"}`. Seen: `engineRPM`, `speed` (OBD speed in km/h), `ignitionStatus`, `idleStatus`, `milStatus`, `vin`, `controlModuleVoltage`, `engineCollantTemperature` (sic), `intakeAirTemperature`, `ambientAirTemp`, `catalystTempB1S1`, `absoluteThrottlePosition`, `relativeThrottlePosition`, `acceleratorPedalPositionD`/`E`, `calculatedEngineLoadValue`, `intakeManifoldAbsolutePressure`, `absoluteBarometricPressure`, `commandedEGR`, `timeSinceEngineStart`, `typeOfFuel`, `distanceTravelledWhileMILisActivated`, `distancesinceDTCscleared`, `warmupSinceDTCCleared`. Which ones appear depends on the car.
+
+- OBD fields stop updating at ignition off and keep their last values. Check each field's own `sts`.
 - `ignitionStatus` and `idleStatus` appear only while the dongle is awake.
-- `GET /vehiclesystemstatus/location/devices/<pdId>` returns GPS only.
+- `GET /vehiclesystemstatus/location/devices/<pdId>` returns a smaller set: `location`, `speed`, `engineRPM`, `ignitionStatus` and `dongleConnectionStatus`.
 
 Dongle states seen: `Sleep` (parked), `Connected` (awake, wakes with the ignition), `ConnectionLost`.
 
-`GET /devices/diagnosis/<imei>?lat=<lat>&longs=<lon>` (note the parameter is `longs`) returns `isGPSInRange`, `isIgnitionOn`, `ignitionStatusUpdatedTime`, `dongleState` and `firmwareVersion`. It works while the dongle sleeps, so it is a source for the last known ignition state.
+`GET /devices/diagnosis/<imei>?lat=<lat>&longs=<lon>` (note the parameter is `longs`) returns `data.checkNearbyDeviceStatus` with `isGPSInRange`, `isIgnitionOn`, `ignitionStatusUpdatedTime`, `dongleState` and `firmwareVersion`. It works while the dongle sleeps, so it is a source for the last known ignition state.
 
 ## Alerts
 
@@ -56,7 +61,7 @@ Dongle states seen: `Sleep` (parked), `Connected` (awake, wakes with the ignitio
 Alert fields: `alertId`, `type`, `name`, `read`, `eventTimestamp`, `uploaded`, `created`, `data`. Types seen:
 
 - `IGNITION_ALERT`: `data.ignitionState` is the string `"true"` or `"false"`, plus `data.latitude` and `data.longitude` as strings. The name reads like "`<Vehicle>` - Engine started".
-- `GeoFenceBreach`: `data.value` holds `in`, `out` and `changes` as lists of geofence ids.
+- `GeoFenceBreach`: `data.latitude`/`longitude` as strings, and `data.value` with `in`, `out` and `changes` as lists of geofence ids. Empty lists are left out.
 - `DONGLE_REMOVAL`: fires when the dongle is plugged in ("Dongle has been connected").
 
 ## Trips
@@ -69,12 +74,13 @@ Alert fields: `alertId`, `type`, `name`, `read`, `eventTimestamp`, `uploaded`, `
 
 Times are epoch milliseconds. With `skiproutedata: false` each trip includes its route.
 
-Response shape: `elements[].tripAnalysisDetails[].tripAnalysis[]`, with `page: {number, size, total}`. A trip has `id`, `tripType`, `summary` and `latLongs`.
+Response shape: `elements[].tripAnalysisDetails[].tripAnalysis[]`, with `page: {number, size, total}` and `elements[].tripAnalysisSummary.totalTrips`. A trip has `id`, `tripType`, `summary`, `latLongs`, `halts` and `moving`.
 
 - `summary`: `tripStartTimestamp`, `tripEndTimestamp`, `totalGPSDistanceMetres`, `avgGPSSpeed`, `maxGPSSpeed`, `totalRunningTimeMins`, `driverBehaviorSummary`, `startLocation`, `endLocation`, `startAddress`, `endAddress` (reverse-geocoded). The odometer-based fields were unreliable.
+- `summary` also has `driverBehaviorSummary[]` (counts of rapid acceleration, harsh braking, overspeed and so on, plus `rating`), `fuelMileage` and `routeDeviation`.
 - `latLongs[]`: `latitude`, `longitude`, `ts` (ms), `heading`, `kmphSpeed`, `speed` (metres per second), `obdSpeed`, `speedMapping`. Points are roughly 5 to 45 seconds apart.
 
-Also: `GET /tripanalysis/device/<pdId>?starttime=<ms>&endtime=<ms>` or `?getLastTripOnly=true`, with the same shape, routes in `latLongs`, paged.
+Also: `GET /tripanalysis/device/<pdId>?starttime=<ms>&endtime=<ms>` or `?getLastTripOnly=true`, with the same shape, paged. Here `latLongs` is a list of segments, each a list of points, instead of one flat list.
 
 **Short trips are missing.** Trips under roughly 1 km (and zero-distance ignition cycles) did not appear in the app or in these endpoints, but were present in the emailed Excel report below. The cause is not confirmed.
 
@@ -138,6 +144,28 @@ Behaviour:
 
 ## Other behaviour
 
-- Empty data returns 404 with an application code (for example `FMS-52` for an empty fuel log) rather than an empty list.
+- Empty data usually returns 404 with an application code (for example `FMS-52` for an empty fuel log, also seen on the maintenance reminder) rather than an empty list. Some endpoints instead return 200 with an empty list, and `/route/details/...` returns 200 with `responseStatus: [{"code": "204"}]`.
 - A transient 500 with a Redis error was seen once on the maintenance reminder endpoint.
-- Responses carry `responseStatus: {code, message, serverTime}`.
+- Many responses carry `responseStatus: {code, message, serverTime}` (`code` is a string). Others, such as alerts, trips, reports and documents, return their data at the top level.
+
+## Other reads
+
+These all answered 200. The bridge doesn't use them, but the client has a method for each.
+
+| Path | Returns |
+|---|---|
+| `GET /users/identity`, `/users/name/<userName>` | Profile: `userId`, `userName`, `mobileNo`, tenant and site |
+| `GET /b2c/vehiclesystemstatus/devices/<userName>` | `vehicles[]`: name, registration, `currentLocation`, `vehicleStatus`, subscription dates |
+| `GET /b2c/insights/...` | See [insight reports](#insight-reports) |
+| `GET /devices/firmware/<pdId>` | `data.deviceDetails.firmwareVersion` |
+| `GET /devices/count/<pdId>/<userName>` | Counts of documents, geofences, faults, secondary users and more |
+| `GET /documents/users/<userName>/devices/<pdId>` | `documents[]` |
+| `GET /eventrecord/users/<userName>/devices/<pdId>` | `maintenanceRecord[]`, `accidentRecord[]` |
+| `GET /log/fuel/users/<userName>/devices/<pdId>?starttime=&endtime=` | `fuelLogDetails` with logs and statistics, 404 `FMS-52` when empty |
+| `GET /b2c/share/device/primaryuser/<pdId>` | Primary user's id and mobile number |
+| `GET /b2c/share/devices/secondary/<pdId>?active=true` | Secondary users |
+| `GET /b2c/getalerts/<userName>` | Alert and fault types with `isEnabled` |
+| `GET /timefence/users/<userName>` | Time fences, paged |
+| `GET /b2c/maintenance/category` | Maintenance categories |
+| `GET /devices/b2c/SIMActivationStatus?imei=` | Device, SIM (ICCID, MSISDN) and subscription record. Sensitive. |
+| `GET /devices/masterdevicelistByRsnIMEI?imei=` | Similar device and SIM record. Sensitive. |

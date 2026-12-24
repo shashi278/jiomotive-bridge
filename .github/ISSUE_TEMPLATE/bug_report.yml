@@ -1,0 +1,40 @@
+name: Bug report
+description: Something doesn't work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before posting logs, remove tokens, phone numbers, coordinates and device ids (pdId, IMEI).
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Image tag or release, e.g. 0.2.0
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Dongle model
+      placeholder: JCR1440V
+  - type: checkboxes
+    id: outputs
+    attributes:
+      label: Outputs in use
+      options:
+        - label: Traccar
+        - label: MQTT
+        - label: Home Assistant discovery
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you expected, what you saw instead, and when (driving, parked, after a restart).
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs (redacted)
+      render: text

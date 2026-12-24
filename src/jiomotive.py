@@ -352,9 +352,9 @@ def flatten_status(resp: dict) -> dict:
         "odometer_km": vss.get("gpsOdometerKm"),
     }
     # OBD fields present only when driving
-    for k in ("engineRPM", "vspeed", "engineCollantTemperature", "engineOilTemperature",
-              "fuelLevel", "intakeAirTemperature", "milStatus", "vin", "ignitionStatus",
-              "absoluteThrottlePosition", "engineFuelRate", "vbat"):
+    for k in ("engineRPM", "engineCollantTemperature", "engineOilTemperature",
+              "fuelLevel", "intakeAirTemperature", "milStatus", "vin", "ignitionStatus", "speed",
+              "absoluteThrottlePosition", "engineFuelRate", "vbat", "controlModuleVoltage"):
         if k in vss and vss[k] is not None:
             out[k] = vss[k]
     return out
