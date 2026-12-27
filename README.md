@@ -92,6 +92,13 @@ From Jio's vehicle status and device record, published only once your car report
 | `<prefix>/gps_distance` | km the dongle has tracked since it was installed |
 | `<prefix>/subscription_end` | ISO date the JioMotive subscription ends |
 | `<prefix>/firmware` | dongle firmware version |
+
+Trip data, as JSON, from Jio's trip analysis. Like Jio's app, these leave out trips under about 1 km.
+
+| Topic | Payload |
+|---|---|
+| `<prefix>/last_trip` | newest trip: `distance_km`, `duration_min`, `start`, `end`, `avg_speed_kmh`, `max_speed_kmh`, `from`, `to` (locality and pin code), `rating` (out of 5) and counts of `harsh_braking`, `rapid_acceleration`, `rapid_deceleration`, `overspeeding`, `sharp_turns`. Jio ends a trip after 30 min with the engine off, so stops shorter than that (a fuel fill-up, say) stay inside one trip, and a trip is published only once it is final: about 32 min after the ignition turns off, or at the next 15 min check. |
+| `<prefix>/week` | the last 7 days: `distance_km`, `trips`, `avg_speed_kmh`, `driving_min`, `idle_min`, `halt_min`, `rating` and the same counts. Checked hourly. |
 | `<prefix>/distance_with_mil`, `<prefix>/distance_since_codes_cleared` | km |
 
 Alerts from Jio (other than ignition) are published to `<prefix>/alert` as they arrive, with QoS 1. Alerts that arrive while the broker is down are held in memory and sent when it is back. Alerts more than 10 minutes old when the bridge sees them, e.g. from while it was stopped or waiting for a login, go to `<prefix>/alert_missed` instead, with the same payload, so they don't fire automations late:
@@ -108,7 +115,7 @@ Live position, speed and RPM go to Traccar, not MQTT.
 ### Home Assistant
 
 - **Position and speed:** use HA's built-in **Traccar Server** integration. Some of its sensors are disabled by default.
-- **Bridge and car state:** set `MQTT_HA_DISCOVERY=true` and a "JioMotive Bridge" device appears with the MQTT entities above. The vehicle status entities appear once the car first reports a value. Alerts become an **event** entity, so automations can trigger on an event type, e.g. `geofence_enter` or `engine_fault`. This needs HA's MQTT integration on the same broker.
+- **Bridge and car state:** set `MQTT_HA_DISCOVERY=true` and a "JioMotive Bridge" device appears with the MQTT entities above. The vehicle status entities appear once the car first reports a value. Trip data shows as "Last trip" and "Last trip end", plus "Distance last 7 days", "Trips last 7 days" and "Driving rating last 7 days"; the full details are attributes of "Last trip" and "Distance last 7 days". Alerts become an **event** entity, so automations can trigger on an event type, e.g. `geofence_enter` or `engine_fault`. This needs HA's MQTT integration on the same broker.
 
 ## Good to know
 

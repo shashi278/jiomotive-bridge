@@ -47,13 +47,34 @@ ENTITIES = {  # key: (component, discovery config)
     "subscription_end": ("sensor", {"name": "Subscription end", "device_class": "timestamp",
                                     "entity_category": "diagnostic"}),
     "firmware": ("sensor", {"name": "Dongle firmware", "entity_category": "diagnostic"}),
+    # JSON topics: the newest trip Jio knows about, and the 7-day reports
+    "last_trip": ("sensor", {"name": "Last trip", "device_class": "distance", "unit_of_measurement": "km",
+                             "value_template": "{{ value_json.distance_km }}", "attributes": True}),
+    "last_trip_end": ("sensor", {"name": "Last trip end", "device_class": "timestamp", "topic": "last_trip",
+                                 "value_template": "{{ value_json.end }}"}),
+    "week_distance": ("sensor", {"name": "Distance last 7 days", "device_class": "distance",
+                                 "unit_of_measurement": "km", "state_class": "measurement", "topic": "week",
+                                 "value_template": "{{ value_json.distance_km }}", "attributes": True}),
+    "week_trips": ("sensor", {"name": "Trips last 7 days", "state_class": "measurement", "topic": "week",
+                              "value_template": "{{ value_json.trips }}"}),
+    "week_rating": ("sensor", {"name": "Driving rating last 7 days", "state_class": "measurement",
+                               "topic": "week", "value_template": "{{ value_json.rating }}"}),
 }
 ALWAYS = ("status", "login_required", "ignition", "dongle", "battery", "alert")
 
 
+def topic_of(key: str) -> str:
+    """Several entities can read one JSON topic ("topic" in their config, with a value_template)."""
+    return ENTITIES[key][1].get("topic", key)
+
+
 def discovery(prefix: str, key: str):
     component, extra = ENTITIES[key]
-    cfg = {"unique_id": f"{prefix}_{key}", "state_topic": f"{prefix}/{key}",
+    extra = dict(extra)
+    state_topic = f"{prefix}/{extra.pop('topic', key)}"
+    if extra.pop("attributes", False):
+        extra["json_attributes_topic"] = state_topic
+    cfg = {"unique_id": f"{prefix}_{key}", "state_topic": state_topic,
            "device": {"identifiers": [prefix], "name": "JioMotive Bridge"}, **extra}
     if key != "status":  # the bridge's own status must read "off", not "unavailable"
         cfg.update(availability_topic=f"{prefix}/status",
@@ -87,8 +108,8 @@ class Publisher:
         if rc.is_failure:
             return
         self.announced = set()
-        for key in ALWAYS + tuple(self.values):
-            self._announce(key, connected=True)
+        for topic in ALWAYS + tuple(self.values):
+            self._announce(topic, connected=True)
         client.publish(f"{self.prefix}/status", "online", retain=True)
         for key, value in list(self.values.items()):
             client.publish(f"{self.prefix}/{key}", value, retain=True)
@@ -111,12 +132,14 @@ class Publisher:
             if info.rc == mqtt.MQTT_ERR_QUEUE_SIZE:
                 log.warning("event queue full, dropped %s", payload.get("event_type"))
 
-    def _announce(self, key, connected=False):
-        if not (self.ha_discovery and key in ENTITIES and key not in self.announced):
+    def _announce(self, topic, connected=False):
+        """Discovery for every entity that reads this topic, once per connection."""
+        if not self.ha_discovery or not (connected or self.client.is_connected()):
             return
-        if connected or self.client.is_connected():
-            self.announced.add(key)
-            self.client.publish(*discovery(self.prefix, key), retain=True)
+        for key in ENTITIES:
+            if topic_of(key) == topic and key not in self.announced:
+                self.announced.add(key)
+                self.client.publish(*discovery(self.prefix, key), retain=True)
 
     def close(self):
         if self.client:

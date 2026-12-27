@@ -1,4 +1,5 @@
 """Slow REST reads, turned into the same events MQTT produces."""
+import json
 import logging
 import time
 from datetime import datetime, timezone
@@ -8,6 +9,7 @@ import requests
 import alerts
 import backfill
 import jiomotive
+import reports
 
 log = logging.getLogger("poller")
 ON, OFF = ("on", "true", "1"), ("off", "false", "0")
@@ -24,6 +26,8 @@ SENSORS = {  # MQTT key -> vehicle status field, {"sts", "value"[, "unit"]}. Whi
     "distance_since_codes_cleared": "distancesinceDTCscleared",
 }
 FENCE_REFRESH_S = 600
+TRIP_CLOSE_S = 30 * 60  # Jio ends a trip after 30 min with the engine off; shorter stops stay inside it
+TRIP_AFTER_IGNITION_OFF_S = TRIP_CLOSE_S + 120
 
 
 def ignition_events(elements: list, state: dict) -> tuple[list, dict]:
@@ -99,6 +103,26 @@ def status_events(flat: dict) -> list:
     return out
 
 
+def trip_events(resp: dict, now: float | None = None) -> list:
+    """Newest trip, once it can no longer grow: a trip that ended under 30 min ago may still
+    continue after a stop (a fuel fill-up, say), so it waits for a later check."""
+    trip = reports.newest_trip(resp)
+    payload = reports.last_trip(trip) if trip else None
+    if not payload:
+        return []
+    end = alerts.ms({"t": (trip.get("summary") or {}).get("tripEndTimestamp")}, "t") / 1000
+    if end > (now or time.time()) - TRIP_CLOSE_S:
+        return []
+    return [("sensors", {"last_trip": json.dumps(payload, sort_keys=True)}, 0)]
+
+
+def week_events(api, pdid) -> list:
+    payload = reports.week(api.report("tripanalysis", "weekly", pdid),
+                           api.report("disttravelled", "weekly", pdid),
+                           api.report("drivingbehaviour", "weekly", pdid))
+    return [("sensors", {"week": json.dumps(payload, sort_keys=True)}, 0)] if payload else []
+
+
 class Poller:
     def __init__(self, api, pdid, state, traccar):
         self.api, self.state = api, state
@@ -108,7 +132,10 @@ class Poller:
             [0, 60, lambda: status_events(jiomotive.flatten_status(api.vehicle_status(pdid)))],
             [0, 15, lambda: self._alerts(api.alerts(1, 0, 20, pdid).get("elements") or [])],
             [0, 900, lambda: device_events(api.device())],
+            [0, 3600, lambda: week_events(api, pdid)],
         ]
+        self.trip_job = [0, 900, lambda: trip_events(api.trips_all(7, 0, 1, routes=False, pd=pdid))]
+        self.jobs.append(self.trip_job)
         if traccar.enabled:
             self.jobs.append([time.time() + 60, 900, lambda: backfill.run(api, pdid, traccar, state) or []])
 
@@ -126,6 +153,8 @@ class Poller:
                 continue
             events += found
             self.pending.update(updates)
+        if ("ignition", False) in [e[:2] for e in events]:  # fetch the trip once Jio has closed it
+            self.trip_job[0] = time.time() + TRIP_AFTER_IGNITION_OFF_S  # earlier checks would find it open
         return events
 
     def commit(self):
