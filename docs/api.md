@@ -80,7 +80,9 @@ Times are epoch milliseconds. With `skiproutedata: false` each trip includes its
 Response shape: `elements[].tripAnalysisDetails[].tripAnalysis[]`, with `page: {number, size, total}` and `elements[].tripAnalysisSummary.totalTrips`. A trip has `id`, `tripType`, `summary`, `latLongs`, `halts` and `moving`.
 
 - `summary`: `tripStartTimestamp`, `tripEndTimestamp`, `totalGPSDistanceMetres`, `avgGPSSpeed`, `maxGPSSpeed`, `totalRunningTimeMins`, `driverBehaviorSummary`, `startLocation`, `endLocation`, `startAddress`, `endAddress` (reverse-geocoded). The odometer-based fields were unreliable.
-- `summary` also has `driverBehaviorSummary[]` (counts of rapid acceleration, harsh braking, overspeed and so on, plus `rating`), `fuelMileage` and `routeDeviation`.
+- `summary` also has `driverBehaviorSummary[]` (`noOfRapidAcceleration`, `noOfRapidDeceleration`, `noOfOverSpeed`, `noOfHarshBreak`, `noOfSharpTurn`, `noOfLaneChange` and `rating` out of 5), `shortStartAddress`/`shortEndAddress` (locality, district and pin code), `fuelMileage` and `routeDeviation`. The trip itself also has `canMaxSpeed` and `canAvgSpeed` (strings, from OBD speed) and `moving[]` segments.
+- Trips are newest first.
+- A trip ends after 30 minutes with the engine off. Over 30 days, every engine-off stop of up to 26 minutes was inside a trip (one trip had four), and the shortest gap between two trips was 45 minutes. `moving[]` has one segment per driving stretch.
 - `latLongs[]`: `latitude`, `longitude`, `ts` (ms), `heading`, `kmphSpeed`, `speed` (metres per second), `obdSpeed`, `speedMapping`. Points are roughly 5 to 45 seconds apart.
 
 Also: `GET /tripanalysis/device/<pdId>?starttime=<ms>&endtime=<ms>` or `?getLastTripOnly=true`, with the same shape, paged. Here `latLongs` is a list of segments, each a list of points, instead of one flat list.
@@ -90,6 +92,12 @@ Also: `GET /tripanalysis/device/<pdId>?starttime=<ms>&endtime=<ms>` or `?getLast
 ### Insight reports
 
 `GET /b2c/insights/<kind>/<period>report/<pdId>?startdate=<ms>&enddate=<ms>`, where `<kind>` is one of `disttravelled`, `drivingbehaviour`, `tripanalysis` and `<period>` is `weekly` or `monthly`. All six take `startdate` and `enddate`; the 412 text on the monthly trip report mentioning start and end time is misleading. The trip report counts only trips the trip API knows about (`distanceTravelled_Km`, `totalTrips`, `personalTrips`, `businessTrips`, `tripsByDay`, and so on).
+
+Shapes (weekly, last 7 days):
+
+- `tripanalysis`: `distanceTravelled_Km`, `totalTrips`, `personalTrips`, `businessTrips`, `averageTripSpeed_Kmph`, `totalTripTimeSpend_Sec`, `tripsByDay` keyed `DD-MM-YYYY`.
+- `disttravelled`: `distanceTravelled` with `drivingTime_Min`, `idleTime_Min`, `haltTime_Min`, `totalTripTime_Min`, `distanceTravelled_Km`, `numOfHaults`, `averageTripSpeed_Kmph`; plus `distanceTraveledbyDay`.
+- `drivingbehaviour`: `drivingBehaviour` with the same counts as a trip's `driverBehaviorSummary` and `rating`; plus `drivingBehaviourbyDay`.
 
 ### Emailed trip report
 
@@ -161,10 +169,10 @@ These all answered 200. The bridge doesn't use them, but the client has a method
 | `GET /b2c/vehiclesystemstatus/devices/<userName>` | `vehicles[]`: name, registration, `currentLocation`, `vehicleStatus`, subscription dates |
 | `GET /b2c/insights/...` | See [insight reports](#insight-reports) |
 | `GET /devices/firmware/<pdId>` | `data.deviceDetails.firmwareVersion` |
-| `GET /devices/count/<pdId>/<userName>` | Counts of documents, geofences, faults, secondary users and more |
+| `GET /devices/count/<pdId>/<userName>` | `data`: `documentCount`, `geofenceCount`, `timefenceCount`, `faultCount`, `withoutFaultCount`, `fuelCount`, `maintenanceCount`, `accidentCount`, `b2cSecondaryUsersCount`, `ownerType` |
 | `GET /documents/users/<userName>/devices/<pdId>` | `documents[]` |
 | `GET /eventrecord/users/<userName>/devices/<pdId>` | `maintenanceRecord[]`, `accidentRecord[]` |
-| `GET /log/fuel/users/<userName>/devices/<pdId>?starttime=&endtime=` | `fuelLogDetails` with logs and statistics, 404 `FMS-52` when empty |
+| `GET /log/fuel/users/<userName>/devices/<pdId>?starttime=&endtime=` | Fill-ups entered by hand in the app. `fuelLogDetails.fuelLogs[]`: `fuelFilled {value, unit}`, `fuelPrice {unitPrice, totalPrice, paymentMode, unit}`, `odoMeterReading {value, unit}`, `fuelType` (e.g. `CNG`), `filledDate`; and `fuelStatistics`. 400 without the time range, 404 `FMS-52` when empty |
 | `GET /b2c/share/device/primaryuser/<pdId>` | Primary user's id and mobile number |
 | `GET /b2c/share/devices/secondary/<pdId>?active=true` | Secondary users |
 | `GET /b2c/getalerts/<userName>` | Alert and fault types with `isEnabled` |
@@ -172,3 +180,5 @@ These all answered 200. The bridge doesn't use them, but the client has a method
 | `GET /b2c/maintenance/category` | Maintenance categories |
 | `GET /devices/b2c/SIMActivationStatus?imei=` | Device, SIM (ICCID, MSISDN) and subscription record. Sensitive. |
 | `GET /devices/masterdevicelistByRsnIMEI?imei=` | Similar device and SIM record. Sensitive. |
+
+`/b2c/vehicleimage/<pdId>` is an upload (`POST`); a `GET` returns 405. `/route/details/...` returns `responseStatus` code `204` when no route is planned. Time fences, documents, maintenance and accident records returned empty lists on the test account.

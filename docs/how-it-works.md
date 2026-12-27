@@ -11,7 +11,7 @@
 ## Data sources
 
 - **Live stream.** Jio's cloud publishes location, speed and RPM over MQTT at about 1 Hz, but only after a `start` trigger is sent to the REST API. The bridge sends `start` at launch, on MQTT reconnect, when the dongle becomes `Connected`, when ignition turns on, and when `location` has been silent for about 15 s while the car is on (at most once per 30 s).
-- **Polling.** Alerts every 15 s (ignition, plus every other alert type as an event); vehicle status every 60 s (dongle state, battery voltage, engine values such as the check engine light and coolant temperature, and the last position while parked and the stream is silent); the device record every 15 min (check engine light, subscription end, firmware); trip routes every 15 min for backfill. Geofence names are fetched when an alert names an unknown fence, at most every 10 min.
+- **Polling.** Alerts every 15 s (ignition, plus every other alert type as an event); vehicle status every 60 s (dongle state, battery voltage, engine values such as the check engine light and coolant temperature, and the last position while parked and the stream is silent); the device record every 15 min (check engine light, subscription end, firmware); the newest trip summary every 15 min and 32 min after ignition off, published only once it ended at least 30 min ago (Jio merges engine-off stops shorter than 30 min into one trip); the three weekly insight reports every hour; trip routes every 15 min for backfill. Geofence names are fetched when an alert names an unknown fence, at most every 10 min.
 - **Alerts.** Each alert is published once, tracked by `alertId` (`seen_alerts` in `state.json`). Ids are recorded only after their events have been handled, so if a token failure interrupts a poll, the same alerts are sent on the next one. Ignition and other alerts are parsed separately, so a malformed record in one can't block the other. On its first run the bridge stores a start time (`alerts_since`) and never sends alerts Jio received before it. After that, an unseen alert more than 10 minutes old (one that came in while the bridge was stopped or waiting for a login) goes to `<prefix>/alert_missed`, not `<prefix>/alert`, so the Home Assistant event entity doesn't fire for it hours late. Jio normally receives an alert within about 1.5 minutes of the event. Alert events use QoS 1, so paho holds them in memory (up to 500) while the broker is down; a restart during an outage loses them.
 - **Check engine light** comes only from the device record, not from the status poll, so the two can't disagree and make the sensor flip.
 - **Login.** An OTP login on the JioThings account gives a JWT, which is exchanged for an OAuth access token (about 30 min) and a refresh token. The bridge refreshes before expiry and retries once on a 401.
@@ -49,6 +49,7 @@ The loop touches `data/heartbeat` every 30 s, also while waiting for a login. Th
 | `src/ingest.py` | Jio live MQTT stream into the queue |
 | `src/poller.py` | Scheduled REST reads (alerts, status, backfill) |
 | `src/alerts.py` | Jio alerts into events |
+| `src/reports.py` | Trip summaries and weekly reports into JSON |
 | `src/core.py` | Car state, forwarding rules, stream watchdog |
 | `src/traccar.py` | OsmAnd forwarder with retry queue |
 | `src/mqtt_out.py` | MQTT publisher and Home Assistant discovery |
