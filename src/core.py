@@ -43,6 +43,12 @@ class Core:
             self.out.set("dongle", data)
         elif kind == "battery":
             self.out.set("battery", data)
+        elif kind == "sensors":
+            for key, value in data.items():
+                self.out.set(key, value)
+        elif kind == "alert":
+            log.info("alert %s %s", data["event_type"], data.get("zone") or data.get("message") or "")
+            self.out.event("alert", data)
         elif kind == "status":
             self._forward(data["lat"], data["lon"], ts, data.get("kmph") or 0.0, data.get("heading"))
 

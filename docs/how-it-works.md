@@ -11,7 +11,8 @@
 ## Data sources
 
 - **Live stream.** Jio's cloud publishes location, speed and RPM over MQTT at about 1 Hz, but only after a `start` trigger is sent to the REST API. The bridge sends `start` at launch, on MQTT reconnect, when the dongle becomes `Connected`, when ignition turns on, and when `location` has been silent for about 15 s while the car is on (at most once per 30 s).
-- **Polling.** Ignition alerts every 15 s; vehicle status every 60 s (dongle state, battery voltage, and the last position while parked and the stream is silent); trip routes every 15 min for backfill.
+- **Polling.** Alerts every 15 s (ignition, plus every other alert type as an event); vehicle status every 60 s (dongle state, battery voltage, engine values such as the check engine light and coolant temperature, and the last position while parked and the stream is silent); the device record every 15 min (check engine light, subscription end, firmware); trip routes every 15 min for backfill. Geofence names are fetched when an alert names an unknown fence, at most every 10 min.
+- **Alerts.** Each alert is published once, tracked by `alertId` (`seen_alerts` in `state.json`). On the first run the bridge only records the alerts already there, so old alerts are not replayed.
 - **Login.** An OTP login on the JioThings account gives a JWT, which is exchanged for an OAuth access token (about 30 min) and a refresh token. The bridge refreshes before expiry and retries once on a 401.
 
 ## Forwarding rules
@@ -46,6 +47,7 @@ The loop touches `data/heartbeat` every 30 s, also while waiting for a login. Th
 | `src/jiomotive.py` | Jio cloud client: login, token refresh, API calls |
 | `src/ingest.py` | Jio live MQTT stream into the queue |
 | `src/poller.py` | Scheduled REST reads (alerts, status, backfill) |
+| `src/alerts.py` | Jio alerts into events |
 | `src/core.py` | Car state, forwarding rules, stream watchdog |
 | `src/traccar.py` | OsmAnd forwarder with retry queue |
 | `src/mqtt_out.py` | MQTT publisher and Home Assistant discovery |

@@ -354,7 +354,9 @@ def flatten_status(resp: dict) -> dict:
     # OBD fields present only when driving
     for k in ("engineRPM", "engineCollantTemperature", "engineOilTemperature",
               "fuelLevel", "intakeAirTemperature", "milStatus", "vin", "ignitionStatus", "speed",
-              "absoluteThrottlePosition", "engineFuelRate", "vbat", "controlModuleVoltage"):
+              "absoluteThrottlePosition", "engineFuelRate", "vbat", "controlModuleVoltage",
+              "calculatedEngineLoadValue", "distanceTravelledWhileMILisActivated",
+              "distancesinceDTCscleared", "odometer"):
         if k in vss and vss[k] is not None:
             out[k] = vss[k]
     return out

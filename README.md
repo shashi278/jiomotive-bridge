@@ -77,13 +77,38 @@ All topics are retained.
 | `<prefix>/dongle` | `Sleep`, `Connected`, `ConnectionLost` |
 | `<prefix>/battery` | car battery volts, last known value |
 | `<prefix>/login_required` | `true` when you need to log in again |
+| `<prefix>/alert` | JSON event, not retained (see below) |
+
+From Jio's vehicle status and device record, published only once your car reports them. Engine values keep their last reading after ignition off.
+
+| Topic | Payload |
+|---|---|
+| `<prefix>/vehicle_status` | e.g. `MOVING`, `PARKED` |
+| `<prefix>/check_engine` | `true` when the check engine light (MIL) is on, checked every 15 min and while driving |
+| `<prefix>/coolant_temp`, `<prefix>/intake_temp` | °C |
+| `<prefix>/engine_load`, `<prefix>/throttle`, `<prefix>/fuel_level` | % |
+| `<prefix>/ecu_voltage` | control module volts |
+| `<prefix>/odometer` | km, from the car's OBD odometer |
+| `<prefix>/gps_distance` | km the dongle has tracked since it was installed |
+| `<prefix>/subscription_end` | ISO date the JioMotive subscription ends |
+| `<prefix>/firmware` | dongle firmware version |
+| `<prefix>/distance_with_mil`, `<prefix>/distance_since_codes_cleared` | km |
+
+Alerts from Jio (other than ignition) are published to `<prefix>/alert` as they arrive:
+
+```json
+{"event_type": "geofence_enter", "zone": "Home", "zone_id": "…", "alert_type": "GeoFenceBreach",
+ "message": "Car entered Home", "time": "2026-12-17T06:23:11+00:00", "latitude": 0.0, "longitude": 0.0}
+```
+
+`event_type` is one of `geofence_enter`, `geofence_exit`, `tow`, `accident`, `overspeeding` and `overspeeding_end` (with `speed` in km/h), `harsh_braking`, `rapid_acceleration`, `idle`, `low_battery`, `power_disconnect`, `dongle_removed`, `dongle_connected`, `dongle_loose`, `device_tamper`, `device_tamper_correction`, `device_low_battery`, `sim_changed`, `timefence_breach`, `engine_fault` (with `dtc` when Jio sends one), `maintenance_reminder`, `document_expiry`, `document_expired`, `trip_driving_score` or `other`. Which alerts Jio sends depends on what is enabled in the app; only geofence, overspeeding and dongle alerts have been seen so far.
 
 Live position, speed and RPM go to Traccar, not MQTT.
 
 ### Home Assistant
 
 - **Position and speed:** use HA's built-in **Traccar Server** integration. Some of its sensors are disabled by default.
-- **Bridge and car state:** set `MQTT_HA_DISCOVERY=true` and a "JioMotive Bridge" device appears with the five MQTT entities above. This needs HA's MQTT integration on the same broker.
+- **Bridge and car state:** set `MQTT_HA_DISCOVERY=true` and a "JioMotive Bridge" device appears with the MQTT entities above. The vehicle status entities appear once the car first reports a value. Alerts become an **event** entity, so automations can trigger on an event type, e.g. `geofence_enter` or `engine_fault`. This needs HA's MQTT integration on the same broker.
 
 ## Good to know
 

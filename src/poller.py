@@ -2,14 +2,29 @@
 import json
 import logging
 import time
+from datetime import datetime, timezone
 
 import requests
 
+import alerts
 import backfill
 import jiomotive
 
 log = logging.getLogger("poller")
 ON, OFF = ("on", "true", "1"), ("off", "false", "0")
+SENSORS = {  # MQTT key -> vehicle status field, {"sts", "value"[, "unit"]}. Which ones exist depends on the car.
+    "check_engine": "milStatus",
+    "coolant_temp": "engineCollantTemperature",
+    "intake_temp": "intakeAirTemperature",
+    "engine_load": "calculatedEngineLoadValue",
+    "throttle": "absoluteThrottlePosition",
+    "ecu_voltage": "controlModuleVoltage",
+    "fuel_level": "fuelLevel",
+    "odometer": "odometer",
+    "distance_with_mil": "distanceTravelledWhileMILisActivated",
+    "distance_since_codes_cleared": "distancesinceDTCscleared",
+}
+FENCE_REFRESH_S = 600
 
 
 def ignition_events(alerts: list, state: dict) -> list:
@@ -37,8 +52,50 @@ def ignition_events(alerts: list, state: dict) -> list:
     return [("ignition", value in ON, ts)]
 
 
+def sensor_values(flat: dict) -> dict:
+    """OBD values keep their last reading after ignition off, so these are last known values."""
+    out = {}
+    for key, field in SENSORS.items():
+        value = (flat.get(field) or {}).get("value") if isinstance(flat.get(field), dict) else None
+        if value is None:
+            continue
+        if key == "check_engine":
+            value = str(value).strip().lower()
+            if value in ON + OFF:
+                out[key] = value in ON
+            continue
+        try:
+            out[key] = round(float(value), 1)
+        except (ValueError, TypeError):
+            pass
+    if flat.get("vehicle_status"):
+        out["vehicle_status"] = flat["vehicle_status"]
+    try:
+        out["gps_distance"] = round(float(flat["odometer_km"]), 1)
+    except (KeyError, ValueError, TypeError):
+        pass
+    return out
+
+
+def device_events(dev: dict) -> list:
+    """getuser's device record: check engine light even while the dongle sleeps, subscription, firmware."""
+    out = {}
+    if isinstance(dev.get("milStatus"), bool):
+        out["check_engine"] = dev["milStatus"]
+    try:
+        out["subscription_end"] = datetime.fromtimestamp(int(dev["subEndDate"]) / 1000, timezone.utc).isoformat()
+    except (KeyError, ValueError, TypeError):
+        pass
+    if dev.get("firmwareVersion"):
+        out["firmware"] = dev["firmwareVersion"]
+    return [("sensors", out, 0)] if out else []
+
+
 def status_events(flat: dict) -> list:
     out = []
+    values = sensor_values(flat)
+    if values:
+        out.append(("sensors", values, 0))
     if flat.get("dongle"):
         out.append(("dongle", flat["dongle"], 0))
     try:
@@ -57,13 +114,30 @@ def status_events(flat: dict) -> list:
 
 class Poller:
     def __init__(self, api, pdid, state, traccar):
-        self.state = state
+        self.api, self.state = api, state
+        self.fences, self.fences_at = {}, 0
         self.jobs = [  # [next_run, interval_s, fn]
             [0, 60, lambda: status_events(jiomotive.flatten_status(api.vehicle_status(pdid)))],
-            [0, 15, lambda: ignition_events(api.alerts(1, 0, 20, pdid).get("elements") or [], state)],
+            [0, 15, lambda: self._alerts(api.alerts(1, 0, 20, pdid).get("elements") or [])],
+            [0, 900, lambda: device_events(api.device())],
         ]
         if traccar.enabled:
             self.jobs.append([time.time() + 60, 900, lambda: backfill.run(api, pdid, traccar, state) or []])
+
+    def _alerts(self, elements: list) -> list:
+        return ignition_events(elements, self.state) + alerts.alert_events(elements, self.state, self.fence_name)
+
+    def fence_name(self, fence_id: str) -> str:
+        """Geofence id -> name, refetching the list (at most every 10 min) for an unknown id."""
+        if fence_id not in self.fences and time.time() - self.fences_at > FENCE_REFRESH_S:
+            self.fences_at = time.time()
+            try:
+                groups = self.api.geofence().get("data", {}).get("geofencing") or []
+                self.fences = {f["geofenceId"]: f.get("geofenceName") for g in groups
+                               for f in g.get("geofencingData") or [] if f.get("geofenceId")}
+            except (requests.RequestException, KeyError, ValueError, TypeError, AttributeError) as e:
+                log.warning("geofence list failed: %s", e)
+        return self.fences.get(fence_id) or fence_id
 
     def run_due(self) -> list:
         events = []

@@ -6,8 +6,13 @@ import os
 
 import paho.mqtt.client as mqtt
 
+import alerts
+
 log = logging.getLogger("mqtt")
 HA_PREFIX = "homeassistant"
+TEMP = {"device_class": "temperature", "unit_of_measurement": "°C", "state_class": "measurement"}
+PERCENT = {"unit_of_measurement": "%", "state_class": "measurement", "entity_category": "diagnostic"}
+DISTANCE = {"device_class": "distance", "unit_of_measurement": "km", "entity_category": "diagnostic"}
 ENTITIES = {  # key: (component, discovery config)
     "status": ("binary_sensor", {"name": "Bridge", "device_class": "connectivity",
                                  "payload_on": "online", "payload_off": "offline"}),
@@ -18,7 +23,31 @@ ENTITIES = {  # key: (component, discovery config)
     "dongle": ("sensor", {"name": "Dongle state"}),
     "battery": ("sensor", {"name": "Car battery", "device_class": "voltage",
                            "unit_of_measurement": "V", "state_class": "measurement"}),
+    "alert": ("event", {"name": "Alert", "event_types": alerts.EVENT_TYPES}),
+    # From the status poll, announced only once the car reports them:
+    "vehicle_status": ("sensor", {"name": "Vehicle status"}),
+    "check_engine": ("binary_sensor", {"name": "Check engine light", "device_class": "problem",
+                                       "payload_on": "true", "payload_off": "false"}),
+    "coolant_temp": ("sensor", {"name": "Coolant temperature", **TEMP}),
+    "intake_temp": ("sensor", {"name": "Intake air temperature", **TEMP, "entity_category": "diagnostic"}),
+    "engine_load": ("sensor", {"name": "Engine load", **PERCENT}),
+    "throttle": ("sensor", {"name": "Throttle position", **PERCENT}),
+    "fuel_level": ("sensor", {"name": "Fuel level", "unit_of_measurement": "%", "state_class": "measurement"}),
+    "ecu_voltage": ("sensor", {"name": "Control module voltage", "device_class": "voltage",
+                               "unit_of_measurement": "V", "state_class": "measurement",
+                               "entity_category": "diagnostic"}),
+    "odometer": ("sensor", {"name": "Odometer", "device_class": "distance", "unit_of_measurement": "km",
+                            "state_class": "total_increasing"}),
+    "distance_with_mil": ("sensor", {"name": "Distance with check engine light on", **DISTANCE}),
+    "distance_since_codes_cleared": ("sensor", {"name": "Distance since fault codes cleared", **DISTANCE}),
+    "gps_distance": ("sensor", {"name": "Distance tracked", "device_class": "distance", "unit_of_measurement": "km",
+                                "state_class": "total_increasing"}),
+    # From the device record (getuser), every 15 min:
+    "subscription_end": ("sensor", {"name": "Subscription end", "device_class": "timestamp",
+                                    "entity_category": "diagnostic"}),
+    "firmware": ("sensor", {"name": "Dongle firmware", "entity_category": "diagnostic"}),
 }
+ALWAYS = ("status", "login_required", "ignition", "dongle", "battery", "alert")
 
 
 def discovery(prefix: str, key: str):
@@ -36,6 +65,7 @@ class Publisher:
         self.prefix = os.getenv("MQTT_TOPIC_PREFIX", "jiomotive").strip("/")
         self.ha_discovery = os.getenv("MQTT_HA_DISCOVERY", "").lower() in ("1", "true", "yes")
         self.values = {"login_required": "false"}
+        self.announced = set()
         self.client = None
         host = os.getenv("MQTT_HOST")
         if not (enabled and host):
@@ -54,9 +84,9 @@ class Publisher:
         log.info("connect: %s", rc)
         if rc.is_failure:
             return
-        if self.ha_discovery:
-            for key in ENTITIES:
-                client.publish(*discovery(self.prefix, key), retain=True)
+        self.announced = set()
+        for key in ALWAYS + tuple(self.values):
+            self._announce(key, connected=True)
         client.publish(f"{self.prefix}/status", "online", retain=True)
         for key, value in list(self.values.items()):
             client.publish(f"{self.prefix}/{key}", value, retain=True)
@@ -68,7 +98,20 @@ class Publisher:
             return
         self.values[key] = str(value)
         if self.client:
+            self._announce(key)
             self.client.publish(f"{self.prefix}/{key}", str(value), retain=True)
+
+    def event(self, key, payload: dict):
+        """Not retained: an event happens once."""
+        if self.client:
+            self.client.publish(f"{self.prefix}/{key}", json.dumps(payload))
+
+    def _announce(self, key, connected=False):
+        if not (self.ha_discovery and key in ENTITIES and key not in self.announced):
+            return
+        if connected or self.client.is_connected():
+            self.announced.add(key)
+            self.client.publish(*discovery(self.prefix, key), retain=True)
 
     def close(self):
         if self.client:
