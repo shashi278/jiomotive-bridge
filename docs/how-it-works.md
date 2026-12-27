@@ -12,7 +12,8 @@
 
 - **Live stream.** Jio's cloud publishes location, speed and RPM over MQTT at about 1 Hz, but only after a `start` trigger is sent to the REST API. The bridge sends `start` at launch, on MQTT reconnect, when the dongle becomes `Connected`, when ignition turns on, and when `location` has been silent for about 15 s while the car is on (at most once per 30 s).
 - **Polling.** Alerts every 15 s (ignition, plus every other alert type as an event); vehicle status every 60 s (dongle state, battery voltage, engine values such as the check engine light and coolant temperature, and the last position while parked and the stream is silent); the device record every 15 min (check engine light, subscription end, firmware); trip routes every 15 min for backfill. Geofence names are fetched when an alert names an unknown fence, at most every 10 min.
-- **Alerts.** Each alert is published once, tracked by `alertId` (`seen_alerts` in `state.json`). On the first run the bridge only records the alerts already there, so old alerts are not replayed.
+- **Alerts.** Each alert is published once, tracked by `alertId` (`seen_alerts` in `state.json`). On its first run the bridge stores a start time (`alerts_since`) and never sends alerts Jio received before it, so old alerts are not replayed. Alert events use QoS 1, so paho holds them in memory (up to 500) while the broker is down; a restart during an outage loses them.
+- **Check engine light** comes only from the device record, not from the status poll, so the two can't disagree and make the sensor flip.
 - **Login.** An OTP login on the JioThings account gives a JWT, which is exchanged for an OAuth access token (about 30 min) and a refresh token. The bridge refreshes before expiry and retries once on a 401.
 
 ## Forwarding rules

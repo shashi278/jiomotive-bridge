@@ -84,7 +84,7 @@ From Jio's vehicle status and device record, published only once your car report
 | Topic | Payload |
 |---|---|
 | `<prefix>/vehicle_status` | e.g. `MOVING`, `PARKED` |
-| `<prefix>/check_engine` | `true` when the check engine light (MIL) is on, checked every 15 min and while driving |
+| `<prefix>/check_engine` | `true` when the check engine light (MIL) is on, checked every 15 min |
 | `<prefix>/coolant_temp`, `<prefix>/intake_temp` | °C |
 | `<prefix>/engine_load`, `<prefix>/throttle`, `<prefix>/fuel_level` | % |
 | `<prefix>/ecu_voltage` | control module volts |
@@ -94,7 +94,7 @@ From Jio's vehicle status and device record, published only once your car report
 | `<prefix>/firmware` | dongle firmware version |
 | `<prefix>/distance_with_mil`, `<prefix>/distance_since_codes_cleared` | km |
 
-Alerts from Jio (other than ignition) are published to `<prefix>/alert` as they arrive:
+Alerts from Jio (other than ignition) are published to `<prefix>/alert` as they arrive, with QoS 1. Alerts that arrive while the broker is down are held in memory and sent when it is back:
 
 ```json
 {"event_type": "geofence_enter", "zone": "Home", "zone_id": "…", "alert_type": "GeoFenceBreach",

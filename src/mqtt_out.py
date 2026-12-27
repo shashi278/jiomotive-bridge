@@ -10,6 +10,7 @@ import alerts
 
 log = logging.getLogger("mqtt")
 HA_PREFIX = "homeassistant"
+EVENT_QUEUE = 500
 TEMP = {"device_class": "temperature", "unit_of_measurement": "°C", "state_class": "measurement"}
 PERCENT = {"unit_of_measurement": "%", "state_class": "measurement", "entity_category": "diagnostic"}
 DISTANCE = {"device_class": "distance", "unit_of_measurement": "km", "entity_category": "diagnostic"}
@@ -74,6 +75,7 @@ class Publisher:
         c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"{self.prefix}-bridge")
         if os.getenv("MQTT_USER"):
             c.username_pw_set(os.getenv("MQTT_USER"), os.getenv("MQTT_PASSWORD"))
+        c.max_queued_messages_set(EVENT_QUEUE)  # events published while the broker is down wait here
         c.will_set(f"{self.prefix}/status", "offline", retain=True)
         c.on_connect = self._on_connect
         self.client = c
@@ -102,9 +104,12 @@ class Publisher:
             self.client.publish(f"{self.prefix}/{key}", str(value), retain=True)
 
     def event(self, key, payload: dict):
-        """Not retained: an event happens once."""
+        """Not retained: an event happens once. QoS 1, so paho keeps it until the broker confirms,
+        including while disconnected (state topics need no queue: they are republished on connect)."""
         if self.client:
-            self.client.publish(f"{self.prefix}/{key}", json.dumps(payload))
+            info = self.client.publish(f"{self.prefix}/{key}", json.dumps(payload), qos=1)
+            if info.rc == mqtt.MQTT_ERR_QUEUE_SIZE:
+                log.warning("event queue full, dropped %s", payload.get("event_type"))
 
     def _announce(self, key, connected=False):
         if not (self.ha_discovery and key in ENTITIES and key not in self.announced):

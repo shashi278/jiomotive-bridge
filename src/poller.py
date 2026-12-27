@@ -13,7 +13,7 @@ import jiomotive
 log = logging.getLogger("poller")
 ON, OFF = ("on", "true", "1"), ("off", "false", "0")
 SENSORS = {  # MQTT key -> vehicle status field, {"sts", "value"[, "unit"]}. Which ones exist depends on the car.
-    "check_engine": "milStatus",
+    # check_engine comes only from the device record (device_events), so two sources can't disagree.
     "coolant_temp": "engineCollantTemperature",
     "intake_temp": "intakeAirTemperature",
     "engine_load": "calculatedEngineLoadValue",
@@ -59,11 +59,6 @@ def sensor_values(flat: dict) -> dict:
         value = (flat.get(field) or {}).get("value") if isinstance(flat.get(field), dict) else None
         if value is None:
             continue
-        if key == "check_engine":
-            value = str(value).strip().lower()
-            if value in ON + OFF:
-                out[key] = value in ON
-            continue
         try:
             out[key] = round(float(value), 1)
         except (ValueError, TypeError):
@@ -84,7 +79,7 @@ def device_events(dev: dict) -> list:
         out["check_engine"] = dev["milStatus"]
     try:
         out["subscription_end"] = datetime.fromtimestamp(int(dev["subEndDate"]) / 1000, timezone.utc).isoformat()
-    except (KeyError, ValueError, TypeError):
+    except (KeyError, ValueError, TypeError, OverflowError, OSError):
         pass
     if dev.get("firmwareVersion"):
         out["firmware"] = dev["firmwareVersion"]
@@ -147,6 +142,7 @@ class Poller:
             job[0] = time.time() + job[1]
             try:
                 events += job[2]()
-            except (requests.RequestException, KeyError, ValueError, TypeError) as e:
-                log.warning("poll failed: %s", e)
+            except (requests.RequestException, KeyError, IndexError, ValueError, TypeError, AttributeError,
+                    OverflowError, OSError) as e:  # one odd Jio response must not stop the bridge
+                log.warning("poll failed: %s: %s", type(e).__name__, e)
         return events

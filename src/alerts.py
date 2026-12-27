@@ -1,6 +1,10 @@
 """Jio alerts (other than ignition) turned into events for MQTT and Home Assistant."""
 import json
+import logging
+import time
 from datetime import datetime, timezone
+
+log = logging.getLogger("alerts")
 
 # Jio alert type -> event_type. Names from GET /b2c/getalerts/<userName>.
 EVENTS = {
@@ -44,11 +48,24 @@ def _data(alert) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _ms(alert, field="eventTimestamp") -> int:
+    try:
+        return int(alert.get(field) or 0)
+    except (ValueError, TypeError):
+        return 0
+
+
+def _iso(ms: int):
+    try:
+        return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat() if ms else None
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def describe(alert: dict, fence_name) -> list:
     """One alert -> event payloads (a geofence alert gives one per fence that changed)."""
-    kind, data, ts = alert.get("type") or "", _data(alert), int(alert.get("eventTimestamp") or 0)
-    base = {"alert_type": kind, "message": alert.get("name"),
-            "time": datetime.fromtimestamp(ts / 1000, timezone.utc).isoformat() if ts else None}
+    kind, data = alert.get("type") or "", _data(alert)
+    base = {"alert_type": kind, "message": alert.get("name"), "time": _iso(_ms(alert))}
     try:
         base.update(latitude=float(data["latitude"]), longitude=float(data["longitude"]))
     except (KeyError, ValueError, TypeError):
@@ -73,22 +90,27 @@ def describe(alert: dict, fence_name) -> list:
     return [{"event_type": event_type, **base}]
 
 
-def alert_events(alerts: list, state: dict, fence_name) -> list:
-    """New alerts since the last call -> ("alert", payload, ts) events. The first call only
-    records what is already there, so a restart doesn't replay old alerts."""
-    seen = state.get("seen_alerts")
-    if seen is None:
-        state["seen_alerts"] = [a["alertId"] for a in alerts if a.get("alertId")][-SEEN_MAX:]
-        return []
-    out = []
-    for a in sorted(alerts, key=lambda a: int(a.get("eventTimestamp") or 0)):
+def alert_events(alerts: list, state: dict, fence_name, now_ms: int | None = None) -> list:
+    """New alerts since the last call -> ("alert", payload, ts) events.
+
+    The first call records a start time, and alerts Jio received before it are never sent, so a
+    restart (or an empty first poll) doesn't replay old ones. An alert is marked as handled only
+    once its events are built."""
+    since = state.setdefault("alerts_since", now_ms or int(time.time() * 1000))
+    seen = state.setdefault("seen_alerts", [])
+    out, done = [], []
+    for a in sorted(alerts, key=_ms):
         aid = a.get("alertId")
-        if not aid or aid in seen:
+        if not aid or aid in seen or aid in done:
             continue
-        seen.append(aid)
-        if a.get("type") in SKIP:
-            continue
-        ts = int(a.get("eventTimestamp") or 0)
-        out += [("alert", e, ts) for e in describe(a, fence_name)]
-    state["seen_alerts"] = seen[-SEEN_MAX:]
+        if a.get("type") not in SKIP and (_ms(a, "created") or _ms(a)) >= since:
+            try:
+                events = describe(a, fence_name)
+            except Exception:  # noqa: BLE001 - a malformed alert won't parse any better next time
+                log.exception("skipping alert %s of type %s", aid, a.get("type"))
+                events = []
+            out += [("alert", e, _ms(a)) for e in events]
+        done.append(aid)
+    if done:
+        state["seen_alerts"] = (seen + done)[-SEEN_MAX:]
     return out
