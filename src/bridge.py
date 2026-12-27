@@ -112,6 +112,7 @@ def main():
             try:
                 for event in poller.run_due():
                     core.handle(event)
+                poller.commit()
                 core.tick()
             except jiomotive.AuthError as e:
                 log.error("%s", e)

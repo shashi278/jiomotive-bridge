@@ -4,6 +4,8 @@ import logging
 import time
 from datetime import datetime, timezone
 
+from jiomotive import AuthError
+
 log = logging.getLogger("alerts")
 
 # Jio alert type -> event_type. Names from GET /b2c/getalerts/<userName>.
@@ -38,7 +40,7 @@ EXTRA = ("dtc", "description", "currentVoltage", "info", "action")
 SEEN_MAX = 200
 
 
-def _data(alert) -> dict:
+def parse_data(alert) -> dict:
     data = alert.get("data") or {}
     if isinstance(data, str):
         try:
@@ -48,7 +50,7 @@ def _data(alert) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _ms(alert, field="eventTimestamp") -> int:
+def ms(alert, field="eventTimestamp") -> int:
     try:
         return int(alert.get(field) or 0)
     except (ValueError, TypeError):
@@ -62,10 +64,17 @@ def _iso(ms: int):
         return None
 
 
+def _ids(value) -> list:
+    """Geofence ids: a list, or a single id."""
+    if isinstance(value, str):
+        return [value] if value else []
+    return [v for v in value if isinstance(v, str) and v] if isinstance(value, list) else []
+
+
 def describe(alert: dict, fence_name) -> list:
     """One alert -> event payloads (a geofence alert gives one per fence that changed)."""
-    kind, data = alert.get("type") or "", _data(alert)
-    base = {"alert_type": kind, "message": alert.get("name"), "time": _iso(_ms(alert))}
+    kind, data = alert.get("type") or "", parse_data(alert)
+    base = {"alert_type": kind, "message": alert.get("name"), "time": _iso(ms(alert))}
     try:
         base.update(latitude=float(data["latitude"]), longitude=float(data["longitude"]))
     except (KeyError, ValueError, TypeError):
@@ -73,9 +82,16 @@ def describe(alert: dict, fence_name) -> list:
     base.update({k: data[k] for k in EXTRA if data.get(k) not in (None, "", [], {})})
     if kind == "GeoFenceBreach":
         value = data.get("value") if isinstance(data.get("value"), dict) else {}
-        inside = set(value.get("in") or [])
-        return [{"event_type": "geofence_enter" if f in inside else "geofence_exit",
-                 "zone": fence_name(f), "zone_id": f, **base} for f in value.get("changes") or []]
+        inside = _ids(value.get("in"))
+        # "changes" names the fences crossed. Without it only "in" is safe to use: "out" lists
+        # every fence the car is outside of, not just the one it left.
+        changed = _ids(value.get("changes")) or inside
+        events = [{"event_type": "geofence_enter" if f in inside else "geofence_exit",
+                   "zone": fence_name(f), "zone_id": f, **base} for f in changed]
+        if not events:
+            log.warning("geofence alert %s names no fence; sending it as other", alert.get("alertId"))
+            events = [{"event_type": "other", **base}]
+        return events
     if kind == "DONGLE_REMOVAL":  # data.value "false" reads "Dongle has been connected"
         removed = str(data.get("value")).strip().lower() == "true"
         return [{"event_type": "dongle_removed" if removed else "dongle_connected", **base}]
@@ -90,27 +106,30 @@ def describe(alert: dict, fence_name) -> list:
     return [{"event_type": event_type, **base}]
 
 
-def alert_events(alerts: list, state: dict, fence_name, now_ms: int | None = None) -> list:
-    """New alerts since the last call -> ("alert", payload, ts) events.
+def alert_events(alerts: list, state: dict, fence_name, now_ms: int | None = None) -> tuple[list, dict]:
+    """New alerts -> (events, state updates). Nothing is written to state here: the caller applies
+    the updates only after the events were handled, so an interrupted tick sends them again.
 
-    The first call records a start time, and alerts Jio received before it are never sent, so a
-    restart (or an empty first poll) doesn't replay old ones. An alert is marked as handled only
-    once its events are built."""
-    since = state.setdefault("alerts_since", now_ms or int(time.time() * 1000))
-    seen = state.setdefault("seen_alerts", [])
+    The first call sets a start time, and alerts Jio received before it are never sent, so a
+    restart (or an empty first poll) doesn't replay old ones."""
+    since = state.get("alerts_since") or now_ms or int(time.time() * 1000)
+    seen = state.get("seen_alerts") or []
     out, done = [], []
-    for a in sorted(alerts, key=_ms):
+    for a in sorted(alerts, key=ms):
         aid = a.get("alertId")
         if not aid or aid in seen or aid in done:
             continue
-        if a.get("type") not in SKIP and (_ms(a, "created") or _ms(a)) >= since:
+        if a.get("type") not in SKIP and (ms(a, "created") or ms(a)) >= since:
             try:
                 events = describe(a, fence_name)
+            except AuthError:
+                raise
             except Exception:  # noqa: BLE001 - a malformed alert won't parse any better next time
                 log.exception("skipping alert %s of type %s", aid, a.get("type"))
                 events = []
-            out += [("alert", e, _ms(a)) for e in events]
+            out += [("alert", e, ms(a)) for e in events]
         done.append(aid)
+    updates = {"alerts_since": since}
     if done:
-        state["seen_alerts"] = (seen + done)[-SEEN_MAX:]
-    return out
+        updates["seen_alerts"] = (seen + done)[-SEEN_MAX:]
+    return out, updates

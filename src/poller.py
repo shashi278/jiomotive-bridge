@@ -1,5 +1,4 @@
 """Slow REST reads, turned into the same events MQTT produces."""
-import json
 import logging
 import time
 from datetime import datetime, timezone
@@ -27,29 +26,22 @@ SENSORS = {  # MQTT key -> vehicle status field, {"sts", "value"[, "unit"]}. Whi
 FENCE_REFRESH_S = 600
 
 
-def ignition_events(alerts: list, state: dict) -> list:
-    """Newest unseen ignition alert -> one event. Field format is assumed; unknowns are logged."""
+def ignition_events(elements: list, state: dict) -> tuple[list, dict]:
+    """Newest unseen ignition alert -> (one event, state updates). Malformed records are skipped."""
     newest = None
-    for a in alerts:
-        data = a.get("data") or {}
-        if isinstance(data, str):
-            try:
-                data = json.loads(data)
-            except ValueError:
-                continue
-        ts = a.get("eventTimestamp")
+    for a in elements:
+        data, ts = alerts.parse_data(a), alerts.ms(a)
         if "ignitionState" not in data or not ts:
             continue
-        if newest is None or int(ts) > newest[0]:
-            newest = (int(ts), str(data["ignitionState"]).strip().lower())
+        if newest is None or ts > newest[0]:
+            newest = (ts, str(data["ignitionState"]).strip().lower())
     if not newest or newest[0] <= state.get("last_alert_ts", 0):
-        return []
+        return [], {}
     ts, value = newest
     if value not in ON + OFF:
         log.warning("unknown ignitionState %r", value)
-        return []
-    state["last_alert_ts"] = ts
-    return [("ignition", value in ON, ts)]
+        return [], {"last_alert_ts": ts}
+    return [("ignition", value in ON, ts)], {"last_alert_ts": ts}
 
 
 def sensor_values(flat: dict) -> dict:
@@ -111,6 +103,7 @@ class Poller:
     def __init__(self, api, pdid, state, traccar):
         self.api, self.state = api, state
         self.fences, self.fences_at = {}, 0
+        self.pending = {}  # state updates waiting for commit()
         self.jobs = [  # [next_run, interval_s, fn]
             [0, 60, lambda: status_events(jiomotive.flatten_status(api.vehicle_status(pdid)))],
             [0, 15, lambda: self._alerts(api.alerts(1, 0, 20, pdid).get("elements") or [])],
@@ -120,7 +113,25 @@ class Poller:
             self.jobs.append([time.time() + 60, 900, lambda: backfill.run(api, pdid, traccar, state) or []])
 
     def _alerts(self, elements: list) -> list:
-        return ignition_events(elements, self.state) + alerts.alert_events(elements, self.state, self.fence_name)
+        """Ignition and other alerts apart, so a bad record in one can't block the other."""
+        events = []
+        for name, parse in (("ignition", lambda: ignition_events(elements, self.state)),
+                            ("alerts", lambda: alerts.alert_events(elements, self.state, self.fence_name))):
+            try:
+                found, updates = parse()
+            except jiomotive.AuthError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                log.warning("%s parsing failed: %s: %s", name, type(e).__name__, e)
+                continue
+            events += found
+            self.pending.update(updates)
+        return events
+
+    def commit(self):
+        """Apply the state updates of the last run_due, once its events have been handled."""
+        self.state.update(self.pending)
+        self.pending = {}
 
     def fence_name(self, fence_id: str) -> str:
         """Geofence id -> name, refetching the list (at most every 10 min) for an unknown id."""
@@ -130,11 +141,14 @@ class Poller:
                 groups = self.api.geofence().get("data", {}).get("geofencing") or []
                 self.fences = {f["geofenceId"]: f.get("geofenceName") for g in groups
                                for f in g.get("geofencingData") or [] if f.get("geofenceId")}
-            except (requests.RequestException, KeyError, ValueError, TypeError, AttributeError) as e:
-                log.warning("geofence list failed: %s", e)
+            except (requests.RequestException, jiomotive.AuthError, KeyError, ValueError, TypeError,
+                    AttributeError) as e:  # the id stands in for the name; a token failure shows up elsewhere
+                log.warning("geofence list failed: %s: %s", type(e).__name__, e)
         return self.fences.get(fence_id) or fence_id
 
     def run_due(self) -> list:
+        """Due jobs -> events. Call commit() after handling them; an AuthError drops the updates."""
+        self.pending = {}
         events = []
         for job in self.jobs:
             if time.time() < job[0]:
