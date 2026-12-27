@@ -93,7 +93,7 @@ From Jio's vehicle status and device record, published only once your car report
 | `<prefix>/subscription_end` | ISO date the JioMotive subscription ends |
 | `<prefix>/firmware` | dongle firmware version |
 
-Trip data, as JSON, from Jio's trip analysis. Like Jio's app, these leave out trips under about 1 km.
+Trip data, as JSON, from Jio's trip analysis. Like Jio's app, these leave out trips under about 1 km. Every key is always present, `null` when Jio has no value.
 
 | Topic | Payload |
 |---|---|

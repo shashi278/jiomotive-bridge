@@ -25,19 +25,17 @@ def _num(value, digits=1):
 
 
 def _behaviour(d: dict) -> dict:
-    out = {key: d[field] for field, key in BEHAVIOUR.items() if isinstance(d.get(field), (int, float))}
-    if _num(d.get("rating")) is not None:
-        out["rating"] = _num(d["rating"])
+    out = {key: d.get(field) if isinstance(d.get(field), (int, float)) else None for field, key in BEHAVIOUR.items()}
+    out["rating"] = _num(d.get("rating"))
     return out
 
 
-def newest_trip(resp: dict) -> dict | None:
-    """Newest trip of a trips_all response (newest first), or None."""
-    for element in resp.get("elements") or []:
-        for details in element.get("tripAnalysisDetails") or []:
-            for trip in details.get("tripAnalysis") or []:
-                return trip
-    return None
+
+def trips(resp: dict) -> list:
+    """Trips of a trips_all response, newest first as Jio returns them."""
+    return [trip for element in resp.get("elements") or []
+            for details in element.get("tripAnalysisDetails") or []
+            for trip in details.get("tripAnalysis") or [] if isinstance(trip, dict)]
 
 
 def last_trip(trip: dict) -> dict | None:
@@ -65,7 +63,7 @@ def last_trip(trip: dict) -> dict | None:
         "to": s.get("shortEndAddress"),
         **_behaviour(behaviour if isinstance(behaviour, dict) else {}),
     }
-    return {k: v for k, v in out.items() if v is not None}
+    return out  # every key present, null when unknown, so Home Assistant templates never miss one
 
 
 def week(trips: dict, distance: dict, behaviour: dict) -> dict | None:
@@ -80,5 +78,4 @@ def week(trips: dict, distance: dict, behaviour: dict) -> dict | None:
         "halt_min": _num(d.get("haltTime_Min"), 0),
         **_behaviour(behaviour.get("drivingBehaviour") or {}),
     }
-    out = {k: v for k, v in out.items() if v is not None}
-    return out if "distance_km" in out else None
+    return out if out["distance_km"] is not None else None

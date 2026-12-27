@@ -28,6 +28,7 @@ SENSORS = {  # MQTT key -> vehicle status field, {"sts", "value"[, "unit"]}. Whi
 FENCE_REFRESH_S = 600
 TRIP_CLOSE_S = 30 * 60  # Jio ends a trip after 30 min with the engine off; shorter stops stay inside it
 TRIP_AFTER_IGNITION_OFF_S = TRIP_CLOSE_S + 120
+TRIPS_CHECKED = 5  # newest first; enough to step past trips that are still open
 
 
 def ignition_events(elements: list, state: dict) -> tuple[list, dict]:
@@ -104,16 +105,15 @@ def status_events(flat: dict) -> list:
 
 
 def trip_events(resp: dict, now: float | None = None) -> list:
-    """Newest trip, once it can no longer grow: a trip that ended under 30 min ago may still
-    continue after a stop (a fuel fill-up, say), so it waits for a later check."""
-    trip = reports.newest_trip(resp)
-    payload = reports.last_trip(trip) if trip else None
-    if not payload:
-        return []
-    end = alerts.ms({"t": (trip.get("summary") or {}).get("tripEndTimestamp")}, "t") / 1000
-    if end > (now or time.time()) - TRIP_CLOSE_S:
-        return []
-    return [("sensors", {"last_trip": json.dumps(payload, sort_keys=True)}, 0)]
+    """Newest trip that can no longer grow. A trip that ended under 30 min ago may still continue
+    after a stop (a fuel fill-up, say), so it is passed over for the newest one before it."""
+    cutoff = (now or time.time()) - TRIP_CLOSE_S
+    for trip in reports.trips(resp):
+        end = alerts.ms({"t": (trip.get("summary") or {}).get("tripEndTimestamp")}, "t") / 1000
+        payload = reports.last_trip(trip)
+        if payload and 0 < end <= cutoff:
+            return [("sensors", {"last_trip": json.dumps(payload, sort_keys=True)}, 0)]
+    return []
 
 
 def week_events(api, pdid) -> list:
@@ -134,7 +134,7 @@ class Poller:
             [0, 900, lambda: device_events(api.device())],
             [0, 3600, lambda: week_events(api, pdid)],
         ]
-        self.trip_job = [0, 900, lambda: trip_events(api.trips_all(7, 0, 1, routes=False, pd=pdid))]
+        self.trip_job = [0, 900, lambda: trip_events(api.trips_all(7, 0, TRIPS_CHECKED, routes=False, pd=pdid))]
         self.jobs.append(self.trip_job)
         if traccar.enabled:
             self.jobs.append([time.time() + 60, 900, lambda: backfill.run(api, pdid, traccar, state) or []])

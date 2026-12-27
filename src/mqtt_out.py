@@ -49,16 +49,16 @@ ENTITIES = {  # key: (component, discovery config)
     "firmware": ("sensor", {"name": "Dongle firmware", "entity_category": "diagnostic"}),
     # JSON topics: the newest trip Jio knows about, and the 7-day reports
     "last_trip": ("sensor", {"name": "Last trip", "device_class": "distance", "unit_of_measurement": "km",
-                             "value_template": "{{ value_json.distance_km }}", "attributes": True}),
+                             "value_template": "{{ value_json.distance_km | default(None) }}", "attributes": True}),
     "last_trip_end": ("sensor", {"name": "Last trip end", "device_class": "timestamp", "topic": "last_trip",
-                                 "value_template": "{{ value_json.end }}"}),
+                                 "value_template": "{{ value_json.end | default(None) }}"}),
     "week_distance": ("sensor", {"name": "Distance last 7 days", "device_class": "distance",
                                  "unit_of_measurement": "km", "state_class": "measurement", "topic": "week",
-                                 "value_template": "{{ value_json.distance_km }}", "attributes": True}),
+                                 "value_template": "{{ value_json.distance_km | default(None) }}", "attributes": True}),
     "week_trips": ("sensor", {"name": "Trips last 7 days", "state_class": "measurement", "topic": "week",
-                              "value_template": "{{ value_json.trips }}"}),
+                              "value_template": "{{ value_json.trips | default(None) }}"}),
     "week_rating": ("sensor", {"name": "Driving rating last 7 days", "state_class": "measurement",
-                               "topic": "week", "value_template": "{{ value_json.rating }}"}),
+                               "topic": "week", "value_template": "{{ value_json.rating | default(None) }}"}),
 }
 ALWAYS = ("status", "login_required", "ignition", "dongle", "battery", "alert")
 
