@@ -38,6 +38,7 @@ EVENT_TYPES = sorted(set(EVENTS.values()) | {"geofence_enter", "geofence_exit", 
 SKIP = {"IGNITION_ALERT"}  # has its own sensor
 EXTRA = ("dtc", "description", "currentVoltage", "info", "action")
 SEEN_MAX = 200
+STALE_MS = 10 * 60_000  # Jio receives alerts within ~1.5 min of the event (30 days measured)
 
 
 def parse_data(alert) -> dict:
@@ -111,8 +112,11 @@ def alert_events(alerts: list, state: dict, fence_name, now_ms: int | None = Non
     the updates only after the events were handled, so an interrupted tick sends them again.
 
     The first call sets a start time, and alerts Jio received before it are never sent, so a
-    restart (or an empty first poll) doesn't replay old ones."""
-    since = state.get("alerts_since") or now_ms or int(time.time() * 1000)
+    first start (or an empty first poll) doesn't replay old ones. Alerts older than STALE_MS,
+    e.g. ones that came in while the bridge was down, become "alert_missed" events instead of
+    "alert", so they stay visible without firing automations late."""
+    now = now_ms or int(time.time() * 1000)
+    since = state.get("alerts_since") or now
     seen = state.get("seen_alerts") or []
     out, done = [], []
     for a in sorted(alerts, key=ms):
@@ -127,7 +131,8 @@ def alert_events(alerts: list, state: dict, fence_name, now_ms: int | None = Non
             except Exception:  # noqa: BLE001 - a malformed alert won't parse any better next time
                 log.exception("skipping alert %s of type %s", aid, a.get("type"))
                 events = []
-            out += [("alert", e, ms(a)) for e in events]
+            kind = "alert_missed" if now - ms(a) > STALE_MS else "alert"
+            out += [(kind, e, ms(a)) for e in events]
         done.append(aid)
     updates = {"alerts_since": since}
     if done:

@@ -49,6 +49,9 @@ class Core:
         elif kind == "alert":
             log.info("alert %s %s", data["event_type"], data.get("zone") or data.get("message") or "")
             self.out.event("alert", data)
+        elif kind == "alert_missed":  # too old to act on: not sent to the HA event entity
+            log.info("missed alert %s from %s", data["event_type"], data.get("time"))
+            self.out.event("alert_missed", data)
         elif kind == "status":
             self._forward(data["lat"], data["lon"], ts, data.get("kmph") or 0.0, data.get("heading"))
 

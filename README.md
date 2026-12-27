@@ -94,7 +94,7 @@ From Jio's vehicle status and device record, published only once your car report
 | `<prefix>/firmware` | dongle firmware version |
 | `<prefix>/distance_with_mil`, `<prefix>/distance_since_codes_cleared` | km |
 
-Alerts from Jio (other than ignition) are published to `<prefix>/alert` as they arrive, with QoS 1. Alerts that arrive while the broker is down are held in memory and sent when it is back:
+Alerts from Jio (other than ignition) are published to `<prefix>/alert` as they arrive, with QoS 1. Alerts that arrive while the broker is down are held in memory and sent when it is back. Alerts more than 10 minutes old when the bridge sees them, e.g. from while it was stopped or waiting for a login, go to `<prefix>/alert_missed` instead, with the same payload, so they don't fire automations late:
 
 ```json
 {"event_type": "geofence_enter", "zone": "Home", "zone_id": "…", "alert_type": "GeoFenceBreach",
